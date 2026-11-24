@@ -1,11 +1,10 @@
 # pg-retrieve specification
 
 Status: in progress. Sections written so far: collections and access control (1), the
-lexical normaliser (2), indexes (3), MCP server (4), document elements (5, a
-placeholder), lexical backends (6), metadata, aliases and links (7), with the scientific profile
-in appendix A. Still to write: data model for documents and chunks, ingest, search
-pipeline, HTTP API, configuration. Each component gets its section
-here before implementation.
+lexical normaliser (2), indexes (3), MCP server (4), document elements (5), lexical
+backends (6), metadata, aliases and links (7), with the scientific profile in appendix A.
+Still to write: data model for documents and chunks, ingest, search pipeline, HTTP API,
+configuration. Each component gets its section here before implementation.
 
 ## 1. Collections and access control
 
@@ -596,6 +595,10 @@ range selector:
 | `section` | `"4.2"` or `["Results", "Systematic errors"]` | a section by number or heading path, with its subsections |
 | `pages` | `{"from": 12, "to": 13}` | the text on those PDF pages (once page markers exist; error otherwise) |
 
+Embeds (`![[...]]`) are rendered in place unless `expand: false` is given; line numbers
+are those of the stored file either way (7.7). An element address (`doc#type:key`, 5.4)
+is not a selector: elements are read with `get_element` (5.8).
+
 Without a selector, the whole document is returned if it is below the cap. Every read is
 capped at `mcp.max_chars` (default 12,000). A truncated read ends at a line boundary and
 returns `next` (the selector for the following range), so an agent can continue without
@@ -693,50 +696,135 @@ already in the DELPHI wiki remain valid.
 - The stdio server is a client of the HTTP service, so there is one place that holds
   database credentials.
 
-## 5. Document elements (placeholder)
+## 5. Document elements
 
-### 5.1 Purpose
+### 5.1 Purpose and boundary
 
-Figures, tables and equations need their own place in the data model now, so that
-captions, generated descriptions and images can be added later without a schema change.
-Making them useful for search is future work. This section only fixes where they live
-and what the chunker does with them by default.
+A document has parts that other documents want to point at: the results of a paper, its
+authors, a passage worth quoting, a figure, a table, an equation. pg-retrieve holds the
+mechanism for such parts, not their meaning. A **profile** (7.2) declares the element
+types of a domain, with their fields; pg-retrieve stores, validates, addresses, filters
+and renders elements of any type the same way. The physics types (results, limits,
+authors, quotations) are data in the scientific profile (appendix A); a legal profile
+could declare holdings and parties with no code change.
 
-Measured on the DELPHI corpus (2026-11-18):
+Elements belong to exactly one document. Anything that spans documents, such as "the
+αs(MZ) measurement" as a concept or a person across all their papers, is a page in the
+knowledge layer (a wiki page, written in git), whose typed links to elements are its
+relations (7.5). The page id is the entity's identity; pg-retrieve stores no entity
+tables.
+
+Measured on the DELPHI corpus (2026-11-18), for the element types that come from the
+converted text:
 
 | Element | Count | Share of text | Notes |
 |---|---|---|---|
 | figures | 52,737 image references in 3,191 documents | none (links only) | captions are text next to the image; Docling JSON links caption and page |
 | tables | 47,292 | 18.6% | median 210 characters, 1% above 10 k; 60% mostly numeric; about 10% have only empty cells; only 30% have a "Table N" caption nearby; scanned tables are often garbled |
 | display equations | 67,824 | 3.3% | one `$$...$$` line each, often with an equation number |
-| inline math | 704,000 spans | in prose | part of the sentences around them |
+| inline math | 704,000 spans | in prose | part of the sentences around them; not elements |
 
-### 5.2 Element records
+### 5.2 Element types
 
-At ingest each document gets zero or more element records:
+A profile's `element_types` part declares each type:
 
 ```
-elements(id, doc_id, kind {figure, table, equation}, number, caption,
-         lines, pages, asset_ref, quality, created_at)
+"element_types": {
+  "<type>": {
+    "fields":    { "<name>": {"type": "...", "required": true}, ... },
+    "key":       ["<field>", ...],
+    "filter":    ["<field>", ...],
+    "source":    "payload" | "extracted:<extractor>",
+    "templates": { "inline": "...", "block": "...", "<name>": "..." }
+  }
+}
+```
+
+- **Fields.** Types are `string`, `number`, `int`, `bool`, `string|number` (values such
+  as `0.118` or `< 1.5 %`), `keyword`, `keyword[]`, `person` (a name, filtered as in
+  7.3) and `object` (stored, not checked further).
+  Unknown fields are kept and returned but cannot be filtered.
+- **Key.** The fields whose values form the element's key (5.4).
+- **Filter.** Fields usable in `list_elements` filters, with the semantics of 7.3 for
+  their type.
+- **Source.** `payload`: elements arrive with the document. `extracted:<name>`: the server
+  derives them on every write with a built-in extractor. Built-in extractors are
+  `figure`, `table` and `equation` (from the Markdown, 5.7). A type has one source.
+- **Templates** render an element when a document embeds it (7.6). `inline` is required
+  and must produce one line; `block` is optional. A template is text with `{field}`
+  placeholders; a segment `{? ... }` is dropped when any field inside it is null.
+  Always available besides the fields: the element's `text`, `pages` and `lines`, and
+  its document's `doc_id`, `title` and `year`.
+
+The built-in `generic` profile declares `figure`, `table` and `equation`; every profile
+may use them.
+
+### 5.3 Element records
+
+```
+elements(id, doc_id, type, key, attrs jsonb, text NULL,
+         lines NULL, pages NULL, origin, created_at)   -- origin: extracted | payload
+         UNIQUE (doc_id, type, key)
 element_descriptions(element_id, text, model, created_at, created_by)
 ```
 
-- `number` is the printed label (`Figure 3`, `Table 2`, `(12)`) when one is found.
-- `lines` and `pages` locate the element in the stored Markdown and the PDF.
-- `asset_ref` points to an image in the configured blob store (figures only); images are
-  served through pg-retrieve so collection rights apply.
-- `quality` is a flag from simple checks (for tables: share of empty cells, garbled
-  numbers) so that broken elements can be left out of the index.
+- `attrs` holds the fields; `text` holds the element's own text where it has one (a
+  quotation, a caption, a table in Markdown).
+- `lines` locate the element in the stored Markdown, `pages` in the PDF. Payload elements
+  may give a `section` (number or heading path) instead of lines; the server then
+  resolves it against the outline and stores the section's lines and pages. Pages
+  follow the rule of the retrieval design: unknown until page data exists, never guessed.
+- For figures, `attrs.asset_ref` points to an image in the configured blob store; images
+  are served through pg-retrieve so collection rights apply. For tables,
+  `attrs.quality` is a flag from simple checks (share of empty cells, garbled numbers)
+  so that broken tables can be left out of the index.
 - Descriptions are optional, may come from several models, and are always marked as
-  generated. They arrive by ingest or by a `write` on the document, never from the search
-  service itself.
+  generated. They arrive by ingest or by a `write` on the document, never from the
+  search service itself.
 
-The Markdown keeps the elements in place, so reading a document is unchanged.
+The Markdown keeps extracted elements in place, so reading a document is unchanged.
 
-### 5.3 What the chunker does with them
+### 5.4 Keys and addressing
 
-How each kind is indexed is a chunker option, so it is part of the index (section 3) and
-an evaluation can compare variants. Defaults:
+- An element's address is `<doc_id>#<type>:<key>`, for example
+  `delphi-1995-012-phys-487#result:alpha_s-mz-91.2`. Aliases work in place of the
+  document id (`doi:10.1016/...#result:...`).
+- The key is built from the key fields: each value lowercased, runs of characters other
+  than letters, digits, `.`, `+` and `-` replaced by `-`, the parts joined by `-`, nulls
+  skipped. A payload element may give an explicit `key` instead, which the server
+  normalises the same way.
+- Keys must be stable across re-ingest and re-extraction, because links use them. A
+  profile therefore builds keys from content (quantity and energy, a person's name, a
+  printed figure number), never from extraction order. For extracted elements without a
+  printed number the key is the ordinal in the document (`table:7`); a payload element
+  may likewise mark its key `unstable`. Such keys are flagged in `outline` and in the
+  ingest report, and links to them get a warning; selection by attributes (7.5) is the
+  safer way to reach them.
+- Two elements of one document with the same type and key are an ingest error that
+  names both; the profile or the upstream data has to add a distinguishing field.
+
+### 5.5 Validation and lifecycle
+
+- Payload elements are checked against their type at ingest and on every write: unknown
+  type, missing required field, wrong field type or duplicate key reject the document,
+  with the list of problems. There is no separate lint pass.
+- Elements are replaced with their document on re-ingest or rewrite, and deleted with
+  it. After the replacement, links that target the document's elements are re-resolved
+  (7.5); a removed or re-keyed element shows up as an unresolved link in the response.
+- A profile change re-validates and re-extracts elements in the background, like
+  metadata (7.2). Elements that no longer validate are listed per collection and kept
+  unchanged until their document is re-ingested.
+
+### 5.6 Access
+
+An element is visible exactly when its document is readable. A hidden document's
+elements are indistinguishable from elements that do not exist, in addresses, filters,
+counts and embeds.
+
+### 5.7 What the chunker does with extracted elements
+
+How each extracted type is indexed is a chunker option, so it is part of the index
+(section 3) and an evaluation can compare variants. Defaults:
 
 - **Figures:** the image link is removed from the chunk text; the caption stays in the
   surrounding text chunk.
@@ -746,16 +834,41 @@ an evaluation can compare variants. Defaults:
 - **Equations:** stay inline in the text chunk. Their symbols reach the lexical leg through
   the normaliser (section 2); the vector leg sees them as part of the prose.
 
-Element chunks carry `kind` so search can include or exclude them; descriptions, once they
-exist, become additional text of the element chunk.
+Element chunks carry the element type so search can include or exclude them;
+descriptions, once they exist, become additional text of the element chunk. Payload
+elements are not chunked: they describe text that is already indexed.
 
-### 5.4 Later
+### 5.8 MCP and HTTP
+
+- **`outline`** lists the document's elements per type: count, and for each element the
+  key, an `inline` rendering, lines and pages (long lists truncated with their length).
+- **`list_elements`** — elements across readable documents without a query. Parameters
+  `type` (required), `collections`, `filters` (the type's filter fields plus the
+  document filters of 7.3, prefixed `doc.`), `doc_id`, `limit`, `cursor`. Returns
+  address, attrs, `inline` rendering, document title, lines and pages. This is how a
+  wiki generator finds every αs result in the corpus.
+- **`get_element`** — one element by address: attrs, text, renderings, descriptions,
+  lines and pages, the citation fields of 4.7, and for figures the image as MCP image
+  content.
+- HTTP: `/elements?type=...` and `/documents/{id}/elements/{type}:{key}`.
+
+### 5.9 Later
 
 - Generated descriptions for figures, tables and equations, piloted on a sample first.
-- MCP: `outline` lists elements; a `get_element` tool returns caption, descriptions, page
-  and, for figures, the image as MCP image content.
-- Structured table data (rows and columns) for result tables. The per-document cards
-  upstream already extract measurements; whether pg-retrieve exposes them is open.
+- Element text in search (result descriptions as their own chunks), if the evaluation
+  shows a gain.
+- Structured table data (rows and columns) for result tables.
+
+### 5.10 Decisions taken
+
+- pg-retrieve holds the element mechanism; element types are profile data (decided
+  2026-11-23, replacing the figure/table/equation placeholder and the earlier rule that
+  measurements belong only to the knowledge layer).
+- Elements belong to one document. Cross-document entities are knowledge-layer pages
+  whose identity is their page id; pg-retrieve has no entity tables.
+- Keys are derived from content so links survive re-ingest; ordinal keys are allowed for
+  extracted elements but flagged as unstable.
+- Validation happens at write time against the profile, not in a lint pass.
 
 ## 6. Lexical backends
 
@@ -876,21 +989,26 @@ pg-retrieve must stay as generic as qmd: collections of Markdown documents, with
 in the schema that only one domain needs. Documents in every domain still carry
 metadata, have other names (a DOI, a report number, a note's slug), and link to each
 other (wikilinks in notes, references in papers). This section models exactly those
-three generic things:
+three generic things, and with section 5 a fourth:
 
 - **Metadata**: the document's frontmatter, with filterable fields declared by a profile.
 - **Aliases**: other names of a document, `scheme:value`.
-- **Links**: edges from a document to another document or to an alias, of a named kind,
-  either extracted from the Markdown or supplied with the document.
+- **Links**: typed edges with attributes from a document to another document, a
+  section, an element (section 5) or an alias, either extracted from the Markdown or
+  supplied with the document. A link can embed its target, so the target is rendered
+  into the linking page when it is read.
+- **Elements** (section 5): typed parts of one document, such as results or figures.
 
 Everything domain-specific (which frontmatter fields matter, which alias schemes exist
-and how they are normalised, which link kinds exist) is data in a **profile** (7.2), as
-the physics vocabulary is data in a lexicon (2.6). Appendix A is the scientific profile
-used for DELPHI.
+and how they are normalised, which link kinds and element types exist) is data in a
+**profile** (7.2), as the physics vocabulary is data in a lexicon (2.6). Appendix A is
+the scientific profile used for DELPHI.
 
-Interpretation built on top (person identities and affiliations, concepts, measurements
-as records, which analysis supersedes which, links an LLM infers) belongs to a future
-knowledge layer such as the wiki, not to this service.
+Interpretation built on top (person identities across documents, concepts, which
+analysis supersedes which, links an LLM infers) belongs to the knowledge layer, such as
+the wiki. Its pages are written in git, ingested as an ordinary collection, and express
+that interpretation as typed links to documents and elements; the links are stored as
+relations here (7.5), so values are never copied into the page text.
 
 One service holds many collections with different audiences (section 1). A link can
 therefore point to a document the reader can read, to one the service holds but hides
@@ -905,28 +1023,34 @@ no gain.
 
 ### 7.2 Profiles
 
-A profile is a JSON object with three parts:
+A profile is a JSON object with four parts:
 
 ```
 {
   "fields":  { "<name>": {"type": "...", "from": "<path>"} , ... },     // 7.3
   "aliases": { "<scheme>": {"from": "<path>", "normalise": [...]}, ... },// 7.4
-  "link_kinds": ["cites", "erratum_of", ...]                             // 7.5
+  "link_kinds": { "<kind>": {"attrs": {...}, "targets": [...]}, ... },  // 7.5
+  "element_types": { "<type>": {...}, ... }                              // 5.2
 }
 ```
+
+A link kind may also be given as a bare name in a list (`["cites", "see_also"]`), which
+means no declared attributes and any target.
 
 - Profiles are stored and managed exactly like lexicons (2.6): named, versioned,
   immutable versions with a content hash, owned by a collection or by the service, with
   the same endpoints under `/profiles` and `/collections/{c}/profiles`. Regex
   normalisation steps are accepted only in service profiles.
 - Built-in service profiles: `generic` (fields `title`, `tags`, `date`; no alias
-  schemes; link kind `links_to` only) and `scientific` (appendix A).
+  schemes; link kind `links_to` only; element types `figure`, `table`, `equation`) and
+  `scientific` (appendix A).
 - A collection names one profile version (`profile`, default `generic@latest`,
   resolved when the collection is created). Changing it needs `admin`.
-- Metadata, aliases and links belong to documents, not to indexes, so a profile change
-  needs no new index. The server re-derives filter values and aliases from the stored
-  frontmatter in the background and re-resolves links (7.5); the collection reports
-  progress, and filters use the old values until it completes.
+- Metadata, aliases, links and elements belong to documents, not to indexes, so a
+  profile change needs no new index. The server re-derives filter values and aliases
+  from the stored frontmatter in the background, re-validates elements (5.5) and
+  re-resolves links (7.5); the collection reports progress, and filters use the old
+  values until it completes.
 
 ### 7.3 Metadata and filters
 
@@ -962,33 +1086,55 @@ A profile is a JSON object with three parts:
 - Aliases are unique per scheme within a collection, not across collections: the same
   DOI may be held by a public paper and an internal draft in two collections. Two
   documents of one collection with the same alias are an ingest error.
-- Aliases are addressable: `get_document`, `outline` and wikilinks accept
-  `scheme:value` wherever a document id is accepted.
+- Aliases are addressable: `get_document`, `outline`, element addresses (5.4) and
+  wikilinks accept `scheme:value` wherever a document id is accepted.
 
 ### 7.5 Links
 
 ```
 document_aliases(doc_id, scheme, value)  UNIQUE (collection_id, scheme, value)
 links(id, doc_id, kind, position, lines, pages,
-      target_ref,                         -- doc id or scheme:value as written/cited
+      target_ref,                         -- doc id or scheme:value as written/cited,
+                                          -- with #section or #type:key when given
+      attrs jsonb,                        -- the link's attributes
+      embed bool,                         -- render the target on read (7.6, 7.7)
       text NULL,                          -- link label or reference text
       origin, created_at)                 -- origin: extracted | payload
-link_targets(link_id, target_doc_id, target_section NULL, matched_by)
+link_targets(link_id, target_doc_id, target_section NULL,
+             target_element_id NULL, matched_by)
 ```
 
-- **Two origins, one table.** `extracted` links come from the Markdown (7.6) and have kind
-  `links_to`. `payload` links arrive with the document, for example the reference list
-  of a paper, extracted upstream, with a kind from the collection's profile; an unknown
-  kind is an ingest error. Payload links are never checked or rejected: they are facts
-  about a source document, including its mistakes.
-- **Targets.** `link_targets` holds every document of the service the target reference
-  matches, by id or by alias, in any collection. One reference can match several
-  documents. `matched_by` records how. There is no stored status: whether a link is
-  resolved depends on the reader (7.7).
+- **Two origins, one table.** `extracted` links come from the Markdown (7.6), with kind
+  `links_to` unless the link names another. `payload` links arrive with the document,
+  for example the reference list of a paper, extracted upstream. Every kind must be
+  declared in the collection's profile; an unknown kind is an ingest error. Payload links
+  are never checked for resolution or rejected for it: they are facts about a source
+  document, including its mistakes.
+- **Kinds and attributes.** A link kind in the profile may declare `attrs` (a field
+  schema as in 5.2) and `targets` (`document`, `section` or element types). A link whose
+  attributes do not fit its kind, or whose target is of an undeclared target type, is a
+  write error for extracted links and an ingest error for payload links. Attributes
+  undeclared by the kind are kept and returned.
+- **Element targets.** A link reaches an element either by address
+  (`doc#result:alpha_s-mz-91.2`, 5.4) or by **selection**: the target is a document and
+  the link's attributes name the element type and values of its fields
+  (`type=result quantity="alpha_s(MZ)" sqrt_s_gev=91.2`). The attribute names `type`
+  and `template` are reserved for this and for rendering; the other selection
+  attributes are checked against the element type's fields, not the link kind's. A
+  selection resolves only when
+  exactly one element of the target matches; none or several make the link unresolved,
+  and the write response lists the candidates. Selections are re-evaluated whenever the
+  target changes, so they survive a re-keying that keeps the field values.
+- **Targets.** `link_targets` holds every document, section or element of the service
+  the target reference matches, by id or by alias, in any collection. One reference can
+  match several documents. `matched_by` records how. There is no stored status: whether
+  a link is resolved depends on the reader (7.7).
 - **Maintenance.** After each ingest, write or delete, and after a profile change, the
   server updates `link_targets` for links whose reference matches the added, changed or
-  removed document or aliases, in every collection, so a reference to a document
-  ingested later resolves without re-posting.
+  removed document, aliases or elements, in every collection, so a reference to a
+  document ingested later resolves without re-posting. The response of an ingest or write
+  that removes targets lists the incoming links that lost them, from documents the
+  caller can read.
 - Every link keeps its position with line and page provenance, like chunks, and is
   replaced with its document on re-ingest or rewrite.
 - pg-retrieve never looks anything up outside itself: the only outbound destination is
@@ -997,26 +1143,47 @@ link_targets(link_id, target_doc_id, target_section NULL, matched_by)
 
 ### 7.6 Page links: extraction and checking
 
-The server extracts `links_to` edges from the Markdown of every document it stores, on
-ingest and on every write (section 4.5):
+The server extracts edges from the Markdown of every document it stores, on ingest and
+on every write (section 4.5):
 
 | Form | Example |
 |---|---|
 | wikilink | `[[delphi-1995-012-phys-487]]`, `[[delphi-1995-012-phys-487|label]]` |
 | wikilink to a section | `[[delphi-1995-012-phys-487#4.2]]`, `[[...#Systematic errors]]` |
+| wikilink to an element | `[[delphi-1995-012-phys-487#result:alpha_s-mz-91.2]]`, `[[...#figure:3]]` |
 | wikilink by alias | `[[doi:10.1016/0370-2693(95)01234-5]]`, `[[report:DELPHI-95-12]]` |
 | wikilink to another collection | `[[delphi/notes/delphi-1995-012-phys-487]]` |
+| embed | `![[delphi-1995-012-phys-487#result:alpha_s-mz-91.2]]` |
+| kind and attributes | `[[ins412345]]{.supersedes}`, `![[ins412345]]{.quotes type=result quantity="alpha_s(mtau)"}` |
 | resource URI | `[label](pg-retrieve://delphi/notes/delphi-1995-012-phys-487)` |
 
+- **Attributes** follow a wikilink directly, in the attribute syntax of Pandoc and
+  markdown-it-attrs: `.name` sets the kind (at most one), `key=value` and
+  `key="quoted value"` set attributes. Values are strings; the kind's schema converts
+  them to its field types. The page stays readable Markdown in git and in any viewer.
+- **Embeds.** `![[...]]` marks the link as an embed: when the page is read, the target
+  is rendered in place (7.7). The written form contains only the reference, never the
+  value, so a number quoted by many pages exists once, in its source document.
 - A bare id or alias resolves in the page's own collection first, then in collections
-  sharing its prefix (`delphi/*`), then anywhere. Links point to ids or aliases, which do
-  not change; titles are only labels, so editing a title breaks nothing.
-- A section target is checked against the target's outline (number or heading path).
+  sharing its prefix (`delphi/*`), then anywhere. Document ids may contain `/`
+  (`topics/qcd/alpha-s`); an id in the page's own collection is tried before a
+  collection path. Links point to ids or aliases, which do not change; titles are only
+  labels, so editing a title breaks nothing.
+- A section target is checked against the target's outline (number or heading path); an
+  element target against the target's elements.
 - Links inside code blocks and inline code are ignored. Ordinary web URLs are not edges.
+- **Batches.** Pages posted together in one ingest batch are resolved against each other
+  and the stored documents as a whole, so a regenerated wiki whose pages link to each
+  other can be posted in any order.
+- **Checking before merge.** `POST /collections/{c}/check` takes the same batch as an
+  ingest, runs extraction, validation and resolution with the caller's rights, and
+  returns the report without storing anything. The ingest CLI exposes it as `--check`,
+  so a CI job can run it on a pull request of a git-held wiki. This is resolution against
+  the service, not a text lint: it needs no rules beyond the profile.
 - **Checking** is a per-collection setting, `links.unresolved`:
   - `flag` (default): the write succeeds, the link is stored without targets, and the
     response lists it as unresolved.
-  - `reject`: a write with an unresolved `links_to` edge fails with the list of broken
+  - `reject`: a write with an unresolved extracted edge fails with the list of broken
     links. Nothing is stored. No broken link can enter the collection, which replaces a
     lint pass.
   Checking uses the writer's own rights: a link whose only targets the writer cannot read
@@ -1025,7 +1192,7 @@ ingest and on every write (section 4.5):
   fewer principals than the page's own collection, the write succeeds and the response
   warns that some readers of the page will see only the reference. The comparison is made
   on grants, so it is approximate when group membership comes from an external provider.
-- **Deleting a linked document.** `delete_document` reports the incoming `links_to` edges
+- **Deleting a linked document.** `delete_document` reports the incoming extracted edges
   from documents the deleting principal can read. In a `reject` collection it refuses
   while any exist unless `force` is given; forced or not, those links lose the target.
 - Changing `links.unresolved` to `reject` does not touch existing pages; the response
@@ -1057,18 +1224,37 @@ The status of a link is computed for each reader from the stored targets:
   profile or config (`doi: https://doi.org/{value}`). The server builds the string and
   never fetches it.
 
+**Embeds on read.** `get_document` and the document resources render embeds by default
+(`expand: false` returns the stored text unchanged, for editing):
+
+- A `resolved` embed of an element is replaced by the element type's `inline` template,
+  or by the template named in the link's `template` attribute. An embed of a document
+  or section is replaced by its title and citation; content is never transcluded, so
+  embeds do not nest.
+- An `external` or `unresolved` embed is replaced by the reference as written, so a
+  hidden element and a missing one render the same.
+- Rendering never changes line numbers: inline templates produce one line, and citations
+  into an expanded read stay valid against the stored file. The response also carries
+  `embeds`: per embed its line, kind, attributes, status, target address, the element's
+  attrs, the `block` rendering when the type has one, and the citation fields of 4.7 for
+  the element's own document. Clients that want a table or a figure use `embeds`, not
+  the inline text.
+- Chunking and search use the stored text, not the rendered one: a value embedded in a
+  wiki page is found through its source document.
+
 ### 7.8 Search and MCP
 
 - **Filters** in `search` and `list_documents` are the profile's declared fields (7.3),
   including list-length filters, plus `alias` (`scheme:value`).
 - **`outline`** includes the metadata (long lists truncated with their length), the
-  aliases, the number of outgoing links per kind and of readable incoming links.
+  aliases, the elements (5.8), the number of outgoing links per kind and of readable
+  incoming links.
 - **Tools:**
 
 | Tool | Parameters | Returns |
 |---|---|---|
-| `get_links` | `doc_id`, `kind` (optional, list), `status` (optional), `limit`, `cursor` | the document's outgoing links in order: kind, text, lines and pages, the status for this reader (7.7), the preferred readable target and `also`, or the reference with its URL |
-| `linked_from` | `doc_id`, `kind` (optional, list), `limit`, `cursor` | readable documents with links to it (citing papers, wiki pages), each with the kind and the linking lines and pages |
+| `get_links` | `doc_id`, `kind` (optional, list), `status` (optional), `limit`, `cursor` | the document's outgoing links in order: kind, attributes, whether it embeds, text, lines and pages, the status for this reader (7.7), the preferred readable target and `also`, or the reference with its URL |
+| `linked_from` | `doc_id` or an element address, `kind` (optional, list), `limit`, `cursor` | readable documents with links to it or to its elements (citing papers, wiki pages that quote a result), each with the kind, attributes, the target element and the linking lines and pages |
 
   The write tools (4.5) return the extracted links, the unresolved ones and any
   narrowing warnings. The server instructions add: follow links with `get_links` and
@@ -1085,11 +1271,18 @@ The status of a link is computed for each reader from the stored targets:
 - The core models only metadata, aliases and links; everything domain-specific is a
   profile, managed like lexicons (decided 2026-11-19, replacing a draft with persons,
   identifiers and references as tables).
-- Person identities and affiliations are not modelled; authors are a filterable
-  metadata field. Disambiguation belongs to the knowledge layer.
+- Person identities across documents are not modelled; authors are a filterable
+  metadata field and, per document, elements (appendix A). Disambiguation belongs to the
+  knowledge layer.
 - Markdown stays the source of truth for pages; page links are derived on every write
-  and checked there per collection, instead of by a lint pass. Whether the wiki itself
-  lives in git or in a writable collection is the wiki's decision.
+  and checked there per collection, instead of by a lint pass.
+- The DELPHI wiki stays in git as its written form and is ingested as a collection
+  (decided 2026-11-23). Its relations to sources are typed links with attributes, stored
+  here; values such as results are embedded on read from their source document, never
+  written into the page. A git-held wiki checks a pull request with
+  `/collections/{c}/check`.
+- Links carry a kind and attributes declared in the profile, can target sections and
+  elements, and can embed their target (decided 2026-11-23).
 - What is stored about a link is the same for everyone; its status is computed per
   reader, and a hidden target is indistinguishable from one the service does not hold.
 - One service instance; other catalogues and services are external references with
@@ -1108,6 +1301,14 @@ Measured on 2026-11-19:
   INSPIRE, ORCID and ROR ids) and, for theses, supervisors. 183,214 author entries; 351
   documents have more than 100 authors (up to 2,446).
 - Per-document cards: `topics`, `detectors`, `data_years`.
+- Card `measurements` (measured 2026-11-23): 15,112 in 3,277 cards, with fields
+  `quantity`, `value` (a string such as `0.118` or `< 1.5 %`), `stat`, `syst`, `theo`,
+  `unit`, `sqrt_s_gev`, `method`, `section`, `preliminary`, `reliable`. 2,018 of them
+  repeat a `quantity` and `sqrt_s_gev` already used in the same card, so these two fields
+  do not identify a result. Card `limits`: 3,960, with `quantity`, `bound`, `cl`,
+  `section`. Cards are LLM output and are regenerated with new card versions.
+- Author names are unique within each document's list in `authors.jsonl` (183,214
+  entries, no repeats).
 - References exist only as bibliography sections in the Markdown, clean for born-digital
   documents and noisy for scans. Nothing is extracted yet.
 - The source documents contain no wikilinks; the wiki pages built from them upstream do.
@@ -1137,7 +1338,52 @@ Measured on 2026-11-19:
     "inspire": {"from": "inspire"},
     "cds":     {"from": "cds"}
   },
-  "link_kinds": ["cites", "erratum_of", "supersedes", "see_also"],
+  "link_kinds": {
+    "cites": {}, "erratum_of": {}, "supersedes": {}, "see_also": {},
+    "quotes":     {"targets": ["result", "limit", "quotation", "figure", "table", "equation"],
+                   "attrs": {"template": {"type": "string"}}},
+    "identifies": {"targets": ["author"]}
+  },
+  "element_types": {
+    "result": {
+      "source": "payload",
+      "fields": {"quantity": {"type": "string", "required": true},
+                 "value": {"type": "string|number", "required": true},
+                 "stat": {"type": "string|number"}, "syst": {"type": "string|number"},
+                 "theo": {"type": "string|number"}, "unit": {"type": "string"},
+                 "sqrt_s_gev": {"type": "number"}, "variant": {"type": "string"},
+                 "method": {"type": "string"}, "preliminary": {"type": "bool"},
+                 "reliable": {"type": "bool"}},
+      "key": ["quantity", "sqrt_s_gev", "variant"],
+      "filter": ["quantity", "sqrt_s_gev", "preliminary", "reliable"],
+      "templates": {"inline": "{quantity} = {value}{? ± {stat} (stat)}{? ± {syst} (syst)}{? ± {theo} (theo)}{? {unit}}{? at √s = {sqrt_s_gev} GeV} [{doc_id}{? p. {pages}}]"}
+    },
+    "limit": {
+      "source": "payload",
+      "fields": {"quantity": {"type": "string", "required": true},
+                 "bound": {"type": "string", "required": true},
+                 "cl": {"type": "number"}, "variant": {"type": "string"}},
+      "key": ["quantity", "cl", "variant"],
+      "filter": ["quantity"],
+      "templates": {"inline": "{quantity} {bound}{? at {cl} CL} [{doc_id}{? p. {pages}}]"}
+    },
+    "author": {
+      "source": "payload",
+      "fields": {"name": {"type": "person", "required": true},
+                 "position": {"type": "int"}, "role": {"type": "keyword"},
+                 "affiliations": {"type": "keyword[]"},
+                 "orcid": {"type": "string"}, "inspire": {"type": "string"}},
+      "key": ["name"],
+      "filter": ["name", "role", "affiliations", "orcid"],
+      "templates": {"inline": "{name}{? ({affiliations})}"}
+    },
+    "quotation": {
+      "source": "payload",
+      "fields": {"label": {"type": "string", "required": true}},
+      "key": ["label"],
+      "templates": {"inline": "“{text}” [{doc_id}{? p. {pages}}]"}
+    }
+  },
   "url_templates": {
     "doi": "https://doi.org/{value}",
     "arxiv": "https://arxiv.org/abs/{value}",
@@ -1157,3 +1403,20 @@ notes without every collaboration paper.
 - References: once delphi-knowledge-base extracts reference lists (from INSPIRE or the
   bibliography sections), the ingest CLI posts them as `payload` links of kind `cites`,
   with the cited identifier as `scheme:value` when known and the raw text always.
+- Results and limits: the ingest CLI posts the card's `measurements` as `result`
+  elements and its `limits` as `limit` elements, with the card's `section` for line and
+  page provenance. Where several entries share `quantity` and `sqrt_s_gev`, it sets
+  `variant` to their order among those entries and marks their keys `unstable`, until
+  delphi-knowledge-base supplies a stable `variant` (for example the method or channel
+  as a short label). Wiki pages should reach unstable results by selection
+  (`![[doc]]{.quotes type=result quantity=... method=...}`) rather than by key.
+- Authors: the ingest CLI posts each entry of `authors.jsonl` as an `author` element
+  with its position, and supervisors with `role: supervisor`. The `authors` and
+  `supervisors` metadata fields stay as they are for document filters.
+- Quotations are posted by whoever selects them, with a short `label`, the quoted text
+  and its section or lines. None exist yet.
+- The wiki (`wiki/` in delphi-knowledge-base) is ingested from git as its own
+  collection. Its pages quote results with `![[...]]{.quotes ...}` instead of copying
+  values, and a person page links to the person's authorships with
+  `[[doc#author:...]]{.identifies}`. Converting the existing pages is work for that
+  repository.

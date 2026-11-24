@@ -134,7 +134,8 @@ model endpoint. CERN-specific facts live in `docs/cern-infrastructure.md`.
   from the request over HTTP; stdio is a client of the HTTP service). Supports finding
   and agentic reading: `list_collections`, `search`, `list_documents`, `outline`,
   `get_document` (bounded line, section or page ranges with a `next` selector),
-  `get_chunk` (with neighbours), `get_links`, `linked_from`, and
+  `get_chunk` (with neighbours), `get_links`, `linked_from`, `list_elements`,
+  `get_element`, and
   documents as resources. Page links in Markdown are extracted on every write and can be
   checked per collection. Where the principal and
   token have `write`, also `put_document`, `patch_section` and `delete_document`, with a
@@ -199,10 +200,11 @@ model endpoint. CERN-specific facts live in `docs/cern-infrastructure.md`.
 ## Docs and skills
 
 - `docs/spec.md` — the design spec. Sections 1 (collections and access control),
-  2 (lexical normaliser), 3 (indexes), 4 (MCP server), 5 (document elements, a
-  placeholder for figures, tables and equations), 6 (lexical backends, including
-  BM25 in SQL) and 7 (metadata, aliases and links, with domain specifics in profiles;
-  appendix A is the scientific profile) are written; the other sections come
+  2 (lexical normaliser), 3 (indexes), 4 (MCP server), 5 (document elements: typed
+  parts of a document such as results, authors and figures, declared by a profile),
+  6 (lexical backends, including BM25 in SQL) and 7 (metadata, aliases and typed links
+  with attributes and embeds, with domain specifics in profiles; appendix A is the
+  scientific profile) are written; the other sections come
   before their components.
 - `docs/cern-infrastructure.md` — verified facts about DBOD, the AI gateway and
   ml.cern.ch, with dates. Update it when re-checked.
@@ -241,3 +243,7 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
 - **References.** Ask the delphi-knowledge-base repository to extract reference lists
   (from INSPIRE or the bibliography sections) and resolve them to identifiers, posted
   as payload links (`docs/spec.md` section 7.5, appendix A.3).
+- **Results and the wiki.** Ask the delphi-knowledge-base repository for a stable
+  `variant` on card measurements that share quantity and energy (2,018 of 15,112), and
+  to convert wiki pages from copied values to embeds (`![[...]]{.quotes ...}`), checked
+  with `/collections/{c}/check` in its CI (`docs/spec.md` sections 5, 7.6, appendix A.3).
