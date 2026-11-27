@@ -1,10 +1,17 @@
 # pg-retrieve specification
 
-Status: in progress. Sections written so far: collections and access control (1), the
-lexical normaliser (2), indexes (3), MCP server (4), document elements (5), lexical
-backends (6), metadata, aliases and links (7), with the scientific profile in appendix A.
-Still to write: data model for documents and chunks, ingest, search pipeline, HTTP API,
-configuration. Each component gets its section here before implementation.
+Status: in progress. This is the core: the hybrid search service, deployable on its own.
+Sections written so far: collections and access control (1), the lexical normaliser (2),
+indexes (3), MCP server (4), figures, tables and equations in the chunker (5), lexical
+backends (6), metadata, profiles and aliases (7), extensions and companion packages (8), with the scientific
+profile in appendix A. Still to write: data model for documents and chunks, ingest,
+search pipeline, HTTP API, configuration. Each component gets its section here before
+implementation.
+
+The wiki layer (typed links with attributes, document elements, embeds, agent editing
+tools) is not part of this repository. It is the separate package pg-retrieve-wiki, which builds
+on the public contract in section 8. Nothing in this document depends on it, so the
+service can be deployed as plain hybrid search.
 
 ## 1. Collections and access control
 
@@ -39,8 +46,8 @@ configuration. Each component gets its section here before implementation.
 - **Role.** One of `read`, `write`, `admin`, ordered: `admin` implies `write` implies
   `read`.
   - `read`: search, get_chunk, get_document, list the collection.
-  - `write`: ingest, create, update and delete documents, through the HTTP API, the
-    CLI or MCP alike.
+  - `write`: ingest, create, update and delete documents, through the HTTP API and the
+    CLI. MCP is read-only; write tools over MCP come from pg-retrieve-wiki.
   - `admin`: grant and revoke rights, create, fill, switch and delete indexes, delete
     the collection.
 - **Service administrator.** A principal or group named in config (`auth.admins`). Can
@@ -495,7 +502,7 @@ interface.
 
 ### 4.1 Purpose and scope
 
-The MCP server lets agents find, read and, where they have the right, write documents.
+The MCP server lets agents find and read documents.
 Finding is `search`. Reading is a first-class use: an agent gets an outline of a document, then reads it section by
 section, and cites what it read. This is the workflow the DELPHI agents already use with
 qmd (wiki page with a table of contents and line ranges, then `get` with a line range).
@@ -505,7 +512,8 @@ bounded.
 The server is a thin layer over the library core, with the same access checks as the
 HTTP API (section 1.5). What an agent may do on a collection follows only from its
 principal's roles, through users and groups, and from its token's ceiling: `read` allows
-the reading tools, `write` adds the document tools of 4.5. There are no special
+the reading tools. The core MCP server is read-only; document writes over MCP are a
+pg-retrieve-wiki tool, which calls the core's write API (8.5). There are no special
 collection kinds. Bulk ingest, index lifecycle and grants stay on the HTTP API and the
 CLI, never on MCP.
 
@@ -519,10 +527,11 @@ CLI, never on MCP.
   `PG_RETRIEVE_URL`. It never opens the database itself.
 
 A token minted with a role ceiling and collection pattern (section 1.3) is the normal
-way to give an agent access: for example read-only on `delphi/*`, expiring. An agent that
-should write gets a token whose ceiling is `write`, ideally on a narrower pattern than
-its read access. This is also the main defence against prompt injection from documents
-the agent reads: an agent can only damage what its token can write.
+way to give an agent access: for example read-only on `delphi/*`, expiring. Where pg-retrieve-wiki
+lets agents write, an agent that should write gets a token whose ceiling is
+`write`, ideally on a narrower pattern than its read access. This is also the main
+defence against prompt injection from documents the agent reads: an agent can only damage
+what its token can write.
 
 ### 4.3 Server instructions
 
@@ -535,8 +544,8 @@ without a project file:
 - Write separate `lex` (keywords, exact terms, symbols) and `vec` (a natural-language
   sentence) queries; use `query` only for a plain question.
 - Cite as `[[<doc_id>]]` with section, lines or pages, exactly as returned.
-- When writing, read the document's `version` first and pass it back; state the sources
-  a written document relies on in its `sources` field.
+
+Enabled packages append their own instructions (section 8).
 
 The text is generic. Per-deployment additions (for DELPHI: the collection descriptions,
 id formats, the preference for journal versions) come from config, so the DELPHI
@@ -546,6 +555,7 @@ specifics never sit in code.
 
 All tools take only collections the principal can read; others behave as nonexistent.
 Every response that contains document text carries the citation fields of 4.6.
+Enabled packages add tools and fields to `outline` (section 8).
 
 **`list_collections`** — the readable collections with description, document count,
 default index, the other indexes and their status, and the filterable metadata fields
@@ -595,9 +605,9 @@ range selector:
 | `section` | `"4.2"` or `["Results", "Systematic errors"]` | a section by number or heading path, with its subsections |
 | `pages` | `{"from": 12, "to": 13}` | the text on those PDF pages (once page markers exist; error otherwise) |
 
-Embeds (`![[...]]`) are rendered in place unless `expand: false` is given; line numbers
-are those of the stored file either way (7.7). An element address (`doc#type:key`, 5.4)
-is not a selector: elements are read with `get_element` (5.8).
+The text is returned as stored. A document id may be given as an alias (7.4). With pg-retrieve-wiki
+enabled, embeds are rendered on read through the `render` hook (8.3); line numbers stay
+those of the stored file.
 
 Without a selector, the whole document is returned if it is below the cap. Every read is
 capped at `mcp.max_chars` (default 12,000). A truncated read ends at a line boundary and
@@ -608,44 +618,7 @@ the range.
 **`get_chunk`** — one chunk by id, with its text, provenance, and the ids of the previous
 and next chunk in the same index, so an agent can read around a search hit.
 
-### 4.5 Document tools
-
-Listed in `tools/list` only when the principal, within its token's ceiling, has `write` on
-at least one collection; otherwise the server is read-only for that session. Each call
-checks `write` on the target collection.
-
-**`put_document`** — create or replace one document.
-
-| Parameter | Type | Meaning |
-|---|---|---|
-| `collection` | string | target collection |
-| `doc_id` | string | optional on create (the server assigns one); required on replace |
-| `markdown` | string | the full document, optionally with YAML frontmatter |
-| `metadata` | object | optional; merged over the frontmatter |
-| `sources` | list | optional ids of documents this one relies on; the server checks they exist and are readable by the caller |
-| `version` | string | required on replace: the version the caller last read; a mismatch fails |
-
-**`patch_section`** — replace one section, by number or heading path, with new Markdown
-including its heading. Same `version` check. Fits page-by-page work on long documents.
-
-**`delete_document`** — remove one document, with the `version` check.
-
-Behaviour:
-
-- Every write produces a new `version` (a content hash), returned to the caller. A stale
-  `version` fails with the current one, so concurrent agents cannot silently overwrite
-  each other.
-- The document is lexically searchable when the call returns, in every index of the
-  collection. Vectors are computed in the background by the server's `openai` embedding
-  backend for each index whose model it can reach (section 1.6, the path without a GPU).
-  An index whose model is only available to the bulk worker marks the document as
-  pending until the worker fills it. `outline` reports per index whether vectors are
-  complete.
-- Size and rate limits apply per token (`mcp.max_write_chars`, `mcp.writes_per_minute`),
-  to keep gateway load bounded.
-- Every write is in the audit log (section 1.8).
-
-### 4.6 Resources
+### 4.5 Resources
 
 Each readable document is also an MCP resource, for clients that attach documents rather
 than call tools:
@@ -657,23 +630,23 @@ than call tools:
 - `resources/list` is paginated and limited to readable collections. Subscriptions are
   not supported; the corpus changes by ingest, not live.
 
-### 4.7 Citation and provenance fields
+### 4.6 Citation and provenance fields
 
 Every piece of returned text carries `collection`, `doc_id`, `title`, `version`, `lines`
 (first and last line number), `pages` (first and last page, or `null` when unknown, never
 guessed), `heading_path`, and, for chunks, `chunk_id` and `index`. `outline` also returns
 the provenance of the document: how it arrived (ingest or API write), created and updated
-by which principal and token label, when, and its declared `sources`. Search hits carry
+by which principal and token label, when, and, for documents written through
+pg-retrieve-wiki, their declared `sources`. Search hits carry
 the same provenance in short form, so a reader can tell a written note from an ingested
 paper without the service knowing which is which. Line numbers count lines of the
 stored Markdown file including its frontmatter, as qmd's `get` does, so line citations
 already in the DELPHI wiki remain valid.
 
-### 4.8 Limits and errors
+### 4.7 Limits and errors
 
-- Per-call caps: `limit` on search and listing, `max_chars` on reads, `max_write_chars`
-  on writes. Rate limiting per principal is configurable, off by default for reads and on
-  for writes.
+- Per-call caps: `limit` on search and listing, `max_chars` on reads. Rate limiting per
+  principal is configurable, off by default for reads.
 - A document or collection the principal cannot read returns the same error as one that
   does not exist.
 - A named index that is not `ready`, a `pages` selector without page data, or a section
@@ -682,193 +655,60 @@ already in the DELPHI wiki remain valid.
 - Expansion or rerank failures do not fail the call; the response says the stage was
   skipped, as in section 5 of the retrieval design.
 
-### 4.9 Decisions taken
+### 4.8 Decisions taken
 
-- MCP reads and writes single documents; roles from users and groups, capped by the
-  token, decide which (decided 2026-11-17, replacing an earlier read-only draft). There
-  are no collection kinds such as source or derived: the service stays generic, and a
-  deployment expresses such distinctions through collections and grants.
+- The core MCP server is read-only; the MCP write tools belong to pg-retrieve-wiki, over the
+  core's single-document write API (8.5) (decided 2026-11-27; on 2026-11-25 they were
+  moved out of the core into an in-repo extension, and decided 2026-11-17 before that). There are no collection kinds such as source or derived: the service stays
+  generic, and a deployment expresses such distinctions through collections and grants.
 - Bulk ingest, index lifecycle and grants are not exposed over MCP.
-- Writes use optimistic concurrency with a version hash.
 - Reading is bounded by a character cap with an explicit `next` selector, rather than
   trusting agents to request sensible ranges.
 - Line numbers include the frontmatter, for compatibility with qmd and the DELPHI wiki.
 - The stdio server is a client of the HTTP service, so there is one place that holds
   database credentials.
 
-## 5. Document elements
+## 5. Figures, tables and equations in the chunker
 
-### 5.1 Purpose and boundary
+### 5.1 Purpose
 
-A document has parts that other documents want to point at: the results of a paper, its
-authors, a passage worth quoting, a figure, a table, an equation. pg-retrieve holds the
-mechanism for such parts, not their meaning. A **profile** (7.2) declares the element
-types of a domain, with their fields; pg-retrieve stores, validates, addresses, filters
-and renders elements of any type the same way. The physics types (results, limits,
-authors, quotations) are data in the scientific profile (appendix A); a legal profile
-could declare holdings and parties with no code change.
+Figures, tables and equations make up a large part of the converted text, and how the
+chunker treats them affects retrieval. This section fixes the default treatment. Making
+them addressable or embeddable is not part of the core; pg-retrieve-wiki adds element
+records for them.
 
-Elements belong to exactly one document. Anything that spans documents, such as "the
-αs(MZ) measurement" as a concept or a person across all their papers, is a page in the
-knowledge layer (a wiki page, written in git), whose typed links to elements are its
-relations (7.5). The page id is the entity's identity; pg-retrieve stores no entity
-tables.
+Measured on the DELPHI corpus (2026-11-18):
 
-Measured on the DELPHI corpus (2026-11-18), for the element types that come from the
-converted text:
-
-| Element | Count | Share of text | Notes |
+| Part | Count | Share of text | Notes |
 |---|---|---|---|
 | figures | 52,737 image references in 3,191 documents | none (links only) | captions are text next to the image; Docling JSON links caption and page |
 | tables | 47,292 | 18.6% | median 210 characters, 1% above 10 k; 60% mostly numeric; about 10% have only empty cells; only 30% have a "Table N" caption nearby; scanned tables are often garbled |
 | display equations | 67,824 | 3.3% | one `$$...$$` line each, often with an equation number |
-| inline math | 704,000 spans | in prose | part of the sentences around them; not elements |
+| inline math | 704,000 spans | in prose | part of the sentences around them |
 
-### 5.2 Element types
+### 5.2 Chunker defaults
 
-A profile's `element_types` part declares each type:
-
-```
-"element_types": {
-  "<type>": {
-    "fields":    { "<name>": {"type": "...", "required": true}, ... },
-    "key":       ["<field>", ...],
-    "filter":    ["<field>", ...],
-    "source":    "payload" | "extracted:<extractor>",
-    "templates": { "inline": "...", "block": "...", "<name>": "..." }
-  }
-}
-```
-
-- **Fields.** Types are `string`, `number`, `int`, `bool`, `string|number` (values such
-  as `0.118` or `< 1.5 %`), `keyword`, `keyword[]`, `person` (a name, filtered as in
-  7.3) and `object` (stored, not checked further).
-  Unknown fields are kept and returned but cannot be filtered.
-- **Key.** The fields whose values form the element's key (5.4).
-- **Filter.** Fields usable in `list_elements` filters, with the semantics of 7.3 for
-  their type.
-- **Source.** `payload`: elements arrive with the document. `extracted:<name>`: the server
-  derives them on every write with a built-in extractor. Built-in extractors are
-  `figure`, `table` and `equation` (from the Markdown, 5.7). A type has one source.
-- **Templates** render an element when a document embeds it (7.6). `inline` is required
-  and must produce one line; `block` is optional. A template is text with `{field}`
-  placeholders; a segment `{? ... }` is dropped when any field inside it is null.
-  Always available besides the fields: the element's `text`, `pages` and `lines`, and
-  its document's `doc_id`, `title` and `year`.
-
-The built-in `generic` profile declares `figure`, `table` and `equation`; every profile
-may use them.
-
-### 5.3 Element records
-
-```
-elements(id, doc_id, type, key, attrs jsonb, text NULL,
-         lines NULL, pages NULL, origin, created_at)   -- origin: extracted | payload
-         UNIQUE (doc_id, type, key)
-element_descriptions(element_id, text, model, created_at, created_by)
-```
-
-- `attrs` holds the fields; `text` holds the element's own text where it has one (a
-  quotation, a caption, a table in Markdown).
-- `lines` locate the element in the stored Markdown, `pages` in the PDF. Payload elements
-  may give a `section` (number or heading path) instead of lines; the server then
-  resolves it against the outline and stores the section's lines and pages. Pages
-  follow the rule of the retrieval design: unknown until page data exists, never guessed.
-- For figures, `attrs.asset_ref` points to an image in the configured blob store; images
-  are served through pg-retrieve so collection rights apply. For tables,
-  `attrs.quality` is a flag from simple checks (share of empty cells, garbled numbers)
-  so that broken tables can be left out of the index.
-- Descriptions are optional, may come from several models, and are always marked as
-  generated. They arrive by ingest or by a `write` on the document, never from the
-  search service itself.
-
-The Markdown keeps extracted elements in place, so reading a document is unchanged.
-
-### 5.4 Keys and addressing
-
-- An element's address is `<doc_id>#<type>:<key>`, for example
-  `delphi-1995-012-phys-487#result:alpha_s-mz-91.2`. Aliases work in place of the
-  document id (`doi:10.1016/...#result:...`).
-- The key is built from the key fields: each value lowercased, runs of characters other
-  than letters, digits, `.`, `+` and `-` replaced by `-`, the parts joined by `-`, nulls
-  skipped. A payload element may give an explicit `key` instead, which the server
-  normalises the same way.
-- Keys must be stable across re-ingest and re-extraction, because links use them. A
-  profile therefore builds keys from content (quantity and energy, a person's name, a
-  printed figure number), never from extraction order. For extracted elements without a
-  printed number the key is the ordinal in the document (`table:7`); a payload element
-  may likewise mark its key `unstable`. Such keys are flagged in `outline` and in the
-  ingest report, and links to them get a warning; selection by attributes (7.5) is the
-  safer way to reach them.
-- Two elements of one document with the same type and key are an ingest error that
-  names both; the profile or the upstream data has to add a distinguishing field.
-
-### 5.5 Validation and lifecycle
-
-- Payload elements are checked against their type at ingest and on every write: unknown
-  type, missing required field, wrong field type or duplicate key reject the document,
-  with the list of problems. There is no separate lint pass.
-- Elements are replaced with their document on re-ingest or rewrite, and deleted with
-  it. After the replacement, links that target the document's elements are re-resolved
-  (7.5); a removed or re-keyed element shows up as an unresolved link in the response.
-- A profile change re-validates and re-extracts elements in the background, like
-  metadata (7.2). Elements that no longer validate are listed per collection and kept
-  unchanged until their document is re-ingested.
-
-### 5.6 Access
-
-An element is visible exactly when its document is readable. A hidden document's
-elements are indistinguishable from elements that do not exist, in addresses, filters,
-counts and embeds.
-
-### 5.7 What the chunker does with extracted elements
-
-How each extracted type is indexed is a chunker option, so it is part of the index
-(section 3) and an evaluation can compare variants. Defaults:
+How each part is indexed is a chunker option, so it is part of the index (section 3) and
+an evaluation can compare variants. Defaults:
 
 - **Figures:** the image link is removed from the chunk text; the caption stays in the
   surrounding text chunk.
 - **Tables:** a table goes into its own chunk with its caption and header row, and is
-  split by rows with the header repeated when it exceeds the chunk size. Tables flagged as
-  broken are not indexed. Small tables stay in the text chunk.
-- **Equations:** stay inline in the text chunk. Their symbols reach the lexical leg through
-  the normaliser (section 2); the vector leg sees them as part of the prose.
+  split by rows with the header repeated when it exceeds the chunk size. Small tables
+  stay in the text chunk. A quality check (share of empty cells, garbled numbers) flags
+  broken tables, which are not indexed.
+- **Equations:** stay inline in the text chunk. Their symbols reach the lexical leg
+  through the normaliser (section 2); the vector leg sees them as part of the prose.
 
-Element chunks carry the element type so search can include or exclude them;
-descriptions, once they exist, become additional text of the element chunk. Payload
-elements are not chunked: they describe text that is already indexed.
+Table chunks carry `part: table` so search can include or exclude them. The Markdown
+keeps every part in place, so reading a document is unchanged.
 
-### 5.8 MCP and HTTP
+### 5.3 Decisions taken
 
-- **`outline`** lists the document's elements per type: count, and for each element the
-  key, an `inline` rendering, lines and pages (long lists truncated with their length).
-- **`list_elements`** — elements across readable documents without a query. Parameters
-  `type` (required), `collections`, `filters` (the type's filter fields plus the
-  document filters of 7.3, prefixed `doc.`), `doc_id`, `limit`, `cursor`. Returns
-  address, attrs, `inline` rendering, document title, lines and pages. This is how a
-  wiki generator finds every αs result in the corpus.
-- **`get_element`** — one element by address: attrs, text, renderings, descriptions,
-  lines and pages, the citation fields of 4.7, and for figures the image as MCP image
-  content.
-- HTTP: `/elements?type=...` and `/documents/{id}/elements/{type}:{key}`.
-
-### 5.9 Later
-
-- Generated descriptions for figures, tables and equations, piloted on a sample first.
-- Element text in search (result descriptions as their own chunks), if the evaluation
-  shows a gain.
-- Structured table data (rows and columns) for result tables.
-
-### 5.10 Decisions taken
-
-- pg-retrieve holds the element mechanism; element types are profile data (decided
-  2026-11-23, replacing the figure/table/equation placeholder and the earlier rule that
-  measurements belong only to the knowledge layer).
-- Elements belong to one document. Cross-document entities are knowledge-layer pages
-  whose identity is their page id; pg-retrieve has no entity tables.
-- Keys are derived from content so links survive re-ingest; ordinal keys are allowed for
-  extracted elements but flagged as unstable.
-- Validation happens at write time against the profile, not in a lint pass.
+- Figure, table and equation handling is a chunker option per index, so it can be
+  evaluated.
+- Element records, keys and embeds for these parts belong to pg-retrieve-wiki
+  (decided 2026-11-27).
 
 ## 6. Lexical backends
 
@@ -981,81 +821,58 @@ planned: at this corpus size it is tens of millions of rows for little gain over
 - The DBOD ticket for `pg_textsearch` is held until the comparison in 6.6 has numbers
   (decided 2026-11-19).
 
-## 7. Metadata, aliases and links
+## 7. Metadata, profiles and aliases
 
 ### 7.1 Purpose and boundary
 
 pg-retrieve must stay as generic as qmd: collections of Markdown documents, with nothing
-in the schema that only one domain needs. Documents in every domain still carry
-metadata, have other names (a DOI, a report number, a note's slug), and link to each
-other (wikilinks in notes, references in papers). This section models exactly those
-three generic things, and with section 5 a fourth:
+in the schema that only one domain needs. Documents in every domain still carry metadata
+and have other names (a DOI, a report number, a note's slug). The core models exactly
+these two things:
 
 - **Metadata**: the document's frontmatter, with filterable fields declared by a profile.
-- **Aliases**: other names of a document, `scheme:value`.
-- **Links**: typed edges with attributes from a document to another document, a
-  section, an element (section 5) or an alias, either extracted from the Markdown or
-  supplied with the document. A link can embed its target, so the target is rendered
-  into the linking page when it is read.
-- **Elements** (section 5): typed parts of one document, such as results or figures.
+- **Aliases**: other names of a document, `scheme:value`, usable wherever a document id
+  is accepted.
 
 Everything domain-specific (which frontmatter fields matter, which alias schemes exist
-and how they are normalised, which link kinds and element types exist) is data in a
-**profile** (7.2), as the physics vocabulary is data in a lexicon (2.6). Appendix A is
-the scientific profile used for DELPHI.
+and how they are normalised) is data in a **profile** (7.2), as the physics vocabulary is
+data in a lexicon (2.6). Appendix A is the scientific profile used for DELPHI. Links
+between documents, document elements and embeds are in pg-retrieve-wiki.
 
-Interpretation built on top (person identities across documents, concepts, which
-analysis supersedes which, links an LLM infers) belongs to the knowledge layer, such as
-the wiki. Its pages are written in git, ingested as an ordinary collection, and express
-that interpretation as typed links to documents and elements; the links are stored as
-relations here (7.5), so values are never copied into the page text.
-
-One service holds many collections with different audiences (section 1). A link can
-therefore point to a document the reader can read, to one the service holds but hides
-from that reader, or to something outside the service. What is stored about a link is
-the same for everyone; what a reader sees is computed per reader (7.7).
-
-A corpus without metadata, aliases or links leaves the tables empty and loses nothing
-else. At the scale of the reference corpus (about 3,300 documents, an estimated 100,000
-references) PostgreSQL answers filter, backlink and citation-chain queries in
-milliseconds; a graph database would add a second store with its own access control for
-no gain.
+A corpus without metadata or aliases leaves the tables empty and loses nothing else.
 
 ### 7.2 Profiles
 
-A profile is a JSON object with four parts:
+A profile is a JSON object:
 
 ```
 {
-  "fields":  { "<name>": {"type": "...", "from": "<path>"} , ... },     // 7.3
-  "aliases": { "<scheme>": {"from": "<path>", "normalise": [...]}, ... },// 7.4
-  "link_kinds": { "<kind>": {"attrs": {...}, "targets": [...]}, ... },  // 7.5
-  "element_types": { "<type>": {...}, ... }                              // 5.2
+  "fields":    { "<name>": {"type": "...", "from": "<path>"}, ... },      // 7.3
+  "aliases":   { "<scheme>": {"from": "<path>", "normalise": [...]}, ... },// 7.4
+  "wiki":      { ... }   // optional, read only by pg-retrieve-wiki
 }
 ```
-
-A link kind may also be given as a bare name in a list (`["cites", "see_also"]`), which
-means no declared attributes and any target.
 
 - Profiles are stored and managed exactly like lexicons (2.6): named, versioned,
   immutable versions with a content hash, owned by a collection or by the service, with
   the same endpoints under `/profiles` and `/collections/{c}/profiles`. Regex
   normalisation steps are accepted only in service profiles.
 - Built-in service profiles: `generic` (fields `title`, `tags`, `date`; no alias
-  schemes; link kind `links_to` only; element types `figure`, `table`, `equation`) and
-  `scientific` (appendix A).
-- A collection names one profile version (`profile`, default `generic@latest`,
-  resolved when the collection is created). Changing it needs `admin`.
-- Metadata, aliases, links and elements belong to documents, not to indexes, so a
-  profile change needs no new index. The server re-derives filter values and aliases
-  from the stored frontmatter in the background, re-validates elements (5.5) and
-  re-resolves links (7.5); the collection reports progress, and filters use the old
-  values until it completes.
+  schemes) and `scientific` (appendix A).
+- Parts the core does not know, such as `wiki`, are stored with the profile and
+  ignored by the core. They are validated by the package that owns them when it is
+  enabled.
+- A collection names one profile version (`profile`, default `generic@latest`, resolved
+  when the collection is created). Changing it needs `admin`.
+- Metadata and aliases belong to documents, not to indexes, so a profile change needs no
+  new index. The server re-derives filter values and aliases from the stored frontmatter
+  in the background; the collection reports progress, and filters use the old values
+  until it completes.
 
 ### 7.3 Metadata and filters
 
-- A document's metadata is its frontmatter plus any `metadata` object in the ingest or
-  write payload, stored as JSON with the document. The raw frontmatter is always kept.
+- A document's metadata is its frontmatter plus any `metadata` object in the ingest
+  payload, stored as JSON with the document. The raw frontmatter is always kept.
 - The profile declares the filterable fields. `from` is a path into the metadata
   (`year`, `card.topics`), defaulting to the field name. Types:
 
@@ -1074,221 +891,284 @@ means no declared attributes and any target.
   values (section 4.4).
 - Storage: one `metadata jsonb` column with a GIN index, plus the derived filter values.
   At this corpus size filters on documents are cheap; per-field indexes are not needed.
+- Filters restrict both legs before ranking; the vector leg uses the iterative HNSW scan
+  when a filter is active.
 
 ### 7.4 Aliases
 
-- A document has its id plus any number of aliases `scheme:value` derived by the profile
-  from the metadata (`"doi": {"from": "doi", "normalise": ["lower"]}`) or supplied in the
-  payload.
-- Normalisation steps are a fixed list: `lower`, `upper`, `trim`, `collapse_space`,
-  `strip_prefix:<text>`, and in service profiles `replace:<regex>:<replacement>`.
-  The same steps are applied to a link's target identifier before matching.
-- Aliases are unique per scheme within a collection, not across collections: the same
-  DOI may be held by a public paper and an internal draft in two collections. Two
-  documents of one collection with the same alias are an ingest error.
-- Aliases are addressable: `get_document`, `outline`, element addresses (5.4) and
-  wikilinks accept `scheme:value` wherever a document id is accepted.
-
-### 7.5 Links
-
 ```
 document_aliases(doc_id, scheme, value)  UNIQUE (collection_id, scheme, value)
-links(id, doc_id, kind, position, lines, pages,
-      target_ref,                         -- doc id or scheme:value as written/cited,
-                                          -- with #section or #type:key when given
-      attrs jsonb,                        -- the link's attributes
-      embed bool,                         -- render the target on read (7.6, 7.7)
-      text NULL,                          -- link label or reference text
-      origin, created_at)                 -- origin: extracted | payload
-link_targets(link_id, target_doc_id, target_section NULL,
-             target_element_id NULL, matched_by)
 ```
 
-- **Two origins, one table.** `extracted` links come from the Markdown (7.6), with kind
-  `links_to` unless the link names another. `payload` links arrive with the document,
-  for example the reference list of a paper, extracted upstream. Every kind must be
-  declared in the collection's profile; an unknown kind is an ingest error. Payload links
-  are never checked for resolution or rejected for it: they are facts about a source
-  document, including its mistakes.
-- **Kinds and attributes.** A link kind in the profile may declare `attrs` (a field
-  schema as in 5.2) and `targets` (`document`, `section` or element types). A link whose
-  attributes do not fit its kind, or whose target is of an undeclared target type, is a
-  write error for extracted links and an ingest error for payload links. Attributes
-  undeclared by the kind are kept and returned.
-- **Element targets.** A link reaches an element either by address
-  (`doc#result:alpha_s-mz-91.2`, 5.4) or by **selection**: the target is a document and
-  the link's attributes name the element type and values of its fields
-  (`type=result quantity="alpha_s(MZ)" sqrt_s_gev=91.2`). The attribute names `type`
-  and `template` are reserved for this and for rendering; the other selection
-  attributes are checked against the element type's fields, not the link kind's. A
-  selection resolves only when
-  exactly one element of the target matches; none or several make the link unresolved,
-  and the write response lists the candidates. Selections are re-evaluated whenever the
-  target changes, so they survive a re-keying that keeps the field values.
-- **Targets.** `link_targets` holds every document, section or element of the service
-  the target reference matches, by id or by alias, in any collection. One reference can
-  match several documents. `matched_by` records how. There is no stored status: whether
-  a link is resolved depends on the reader (7.7).
-- **Maintenance.** After each ingest, write or delete, and after a profile change, the
-  server updates `link_targets` for links whose reference matches the added, changed or
-  removed document, aliases or elements, in every collection, so a reference to a
-  document ingested later resolves without re-posting. The response of an ingest or write
-  that removes targets lists the incoming links that lost them, from documents the
-  caller can read.
-- Every link keeps its position with line and page provenance, like chunks, and is
-  replaced with its document on re-ingest or rewrite.
-- pg-retrieve never looks anything up outside itself: the only outbound destination is
-  the configured model endpoint. Resolution against external catalogues happens upstream
-  of the ingest.
+- A document has its id plus any number of aliases `scheme:value` derived by the profile
+  from the metadata (`"doi": {"from": "doi", "normalise": ["lower"]}`) or supplied in the
+  ingest payload.
+- Normalisation steps are a fixed list: `lower`, `upper`, `trim`, `collapse_space`,
+  `strip_prefix:<text>`, and in service profiles `replace:<regex>:<replacement>`. The
+  same steps are applied to an alias given in a request before matching.
+- Aliases are unique per scheme within a collection, not across collections: the same
+  DOI may be held by a public paper and an internal draft in two collections. Two
+  documents of one collection with the same alias are an ingest error. A lookup that
+  matches documents in several readable collections returns the candidates instead of
+  choosing one.
+- Aliases are addressable: `get_document`, `outline` and the document resources accept
+  `scheme:value` wherever a document id is accepted.
+- Aliases are visible only through readable documents.
 
-### 7.6 Page links: extraction and checking
-
-The server extracts edges from the Markdown of every document it stores, on ingest and
-on every write (section 4.5):
-
-| Form | Example |
-|---|---|
-| wikilink | `[[delphi-1995-012-phys-487]]`, `[[delphi-1995-012-phys-487|label]]` |
-| wikilink to a section | `[[delphi-1995-012-phys-487#4.2]]`, `[[...#Systematic errors]]` |
-| wikilink to an element | `[[delphi-1995-012-phys-487#result:alpha_s-mz-91.2]]`, `[[...#figure:3]]` |
-| wikilink by alias | `[[doi:10.1016/0370-2693(95)01234-5]]`, `[[report:DELPHI-95-12]]` |
-| wikilink to another collection | `[[delphi/notes/delphi-1995-012-phys-487]]` |
-| embed | `![[delphi-1995-012-phys-487#result:alpha_s-mz-91.2]]` |
-| kind and attributes | `[[ins412345]]{.supersedes}`, `![[ins412345]]{.quotes type=result quantity="alpha_s(mtau)"}` |
-| resource URI | `[label](pg-retrieve://delphi/notes/delphi-1995-012-phys-487)` |
-
-- **Attributes** follow a wikilink directly, in the attribute syntax of Pandoc and
-  markdown-it-attrs: `.name` sets the kind (at most one), `key=value` and
-  `key="quoted value"` set attributes. Values are strings; the kind's schema converts
-  them to its field types. The page stays readable Markdown in git and in any viewer.
-- **Embeds.** `![[...]]` marks the link as an embed: when the page is read, the target
-  is rendered in place (7.7). The written form contains only the reference, never the
-  value, so a number quoted by many pages exists once, in its source document.
-- A bare id or alias resolves in the page's own collection first, then in collections
-  sharing its prefix (`delphi/*`), then anywhere. Document ids may contain `/`
-  (`topics/qcd/alpha-s`); an id in the page's own collection is tried before a
-  collection path. Links point to ids or aliases, which do not change; titles are only
-  labels, so editing a title breaks nothing.
-- A section target is checked against the target's outline (number or heading path); an
-  element target against the target's elements.
-- Links inside code blocks and inline code are ignored. Ordinary web URLs are not edges.
-- **Batches.** Pages posted together in one ingest batch are resolved against each other
-  and the stored documents as a whole, so a regenerated wiki whose pages link to each
-  other can be posted in any order.
-- **Checking before merge.** `POST /collections/{c}/check` takes the same batch as an
-  ingest, runs extraction, validation and resolution with the caller's rights, and
-  returns the report without storing anything. The ingest CLI exposes it as `--check`,
-  so a CI job can run it on a pull request of a git-held wiki. This is resolution against
-  the service, not a text lint: it needs no rules beyond the profile.
-- **Checking** is a per-collection setting, `links.unresolved`:
-  - `flag` (default): the write succeeds, the link is stored without targets, and the
-    response lists it as unresolved.
-  - `reject`: a write with an unresolved extracted edge fails with the list of broken
-    links. Nothing is stored. No broken link can enter the collection, which replaces a
-    lint pass.
-  Checking uses the writer's own rights: a link whose only targets the writer cannot read
-  counts as unresolved for them.
-- **Narrowing links.** When a writer links to a document whose collection is readable by
-  fewer principals than the page's own collection, the write succeeds and the response
-  warns that some readers of the page will see only the reference. The comparison is made
-  on grants, so it is approximate when group membership comes from an external provider.
-- **Deleting a linked document.** `delete_document` reports the incoming extracted edges
-  from documents the deleting principal can read. In a `reject` collection it refuses
-  while any exist unless `force` is given; forced or not, those links lose the target.
-- Changing `links.unresolved` to `reject` does not touch existing pages; the response
-  lists the collection's unresolved links. The change needs `admin`.
-
-### 7.7 Access and what a reader sees
-
-The status of a link is computed for each reader from the stored targets:
-
-| Stored situation | Reader sees |
-|---|---|
-| at least one target in a collection the reader can read | `resolved`: the preferred readable target's id, title and section |
-| targets exist, none readable by this reader | `external`: the reference as written and the text |
-| no target in the service, reference is an alias | `external`: the reference as written and the text |
-| no target, reference is not an alias (a bare id or free text) | `unresolved` |
-
-- A hidden target and a document the service does not hold look exactly alike, in the
-  status and the fields, and are answered by the same query, so readers cannot probe
-  which hidden documents exist. The reference itself is not secret: it is written in the
-  linking document, which the reader can read.
-- Among several readable targets the preferred one is in the linking document's own
-  collection, then in a collection sharing its prefix, then the most recent. The others
-  are listed as `also`.
-- Incoming links, counts in `outline`, and any later ranking use only links whose
-  linking document the reader can read.
-- Metadata and aliases are visible only through readable documents; filters return only
-  readable documents.
-- External references can carry a URL for clients, from per-scheme templates in the
-  profile or config (`doi: https://doi.org/{value}`). The server builds the string and
-  never fetches it.
-
-**Embeds on read.** `get_document` and the document resources render embeds by default
-(`expand: false` returns the stored text unchanged, for editing):
-
-- A `resolved` embed of an element is replaced by the element type's `inline` template,
-  or by the template named in the link's `template` attribute. An embed of a document
-  or section is replaced by its title and citation; content is never transcluded, so
-  embeds do not nest.
-- An `external` or `unresolved` embed is replaced by the reference as written, so a
-  hidden element and a missing one render the same.
-- Rendering never changes line numbers: inline templates produce one line, and citations
-  into an expanded read stay valid against the stored file. The response also carries
-  `embeds`: per embed its line, kind, attributes, status, target address, the element's
-  attrs, the `block` rendering when the type has one, and the citation fields of 4.7 for
-  the element's own document. Clients that want a table or a figure use `embeds`, not
-  the inline text.
-- Chunking and search use the stored text, not the rendered one: a value embedded in a
-  wiki page is found through its source document.
-
-### 7.8 Search and MCP
+### 7.5 Search and MCP
 
 - **Filters** in `search` and `list_documents` are the profile's declared fields (7.3),
   including list-length filters, plus `alias` (`scheme:value`).
-- **`outline`** includes the metadata (long lists truncated with their length), the
-  aliases, the elements (5.8), the number of outgoing links per kind and of readable
-  incoming links.
-- **Tools:**
+- **`outline`** includes the metadata (long lists truncated with their length) and the
+  aliases.
+- The HTTP API accepts the same filters and alias lookups.
 
-| Tool | Parameters | Returns |
+### 7.6 Decisions taken
+
+- The core models only metadata and aliases; everything domain-specific is a profile,
+  managed like lexicons (decided 2026-11-19, replacing a draft with persons, identifiers
+  and references as tables).
+- Person identities across documents are not modelled; authors are a filterable metadata
+  field.
+- Aliases stay in the core for lookup and filtering; resolving links between documents
+  is pg-retrieve-wiki's job (decided 2026-11-27).
+- The profile has a core part (`fields`, `aliases`) and optional parts owned by external
+  packages, such as `wiki`, that only they read (decided 2026-11-27).
+
+## 8. Extensions and external packages
+
+### 8.1 Purpose
+
+The core is a hybrid search service: it ingests, indexes, searches and reads documents.
+Anything beyond that, starting with the wiki layer, lives in a separate package with its
+own repository, release cycle, schema and tests, so that a deployment that only needs
+search carries none of its tables, tools or costs, and the wiki layer can change
+without touching the core.
+
+### 8.2 Principles
+
+- **The core never imports an external package.** A package depends on the core's public
+  contract (8.5) only.
+- **One database, one schema per package.** The core owns its schema. A package creates
+  and migrates only its own (`wiki.*` for pg-retrieve-wiki) and never alters core tables. It
+  reads core data through the library API or HTTP/MCP, not by joining across schemas. A
+  small read-only public view is the one accepted exception, agreed per case.
+- **Two ways to run a package.** As a separate client of the HTTP API and MCP (needs no
+  hooks, but cannot change what search or `get_document` return), or in the service
+  process, registered through the Python entry point group `pg_retrieve.extensions` and
+  enabled by name in config (`extensions: [wiki]`, default empty). Only the in-process
+  form uses the hook points below.
+- Each package owns a named part of the profile (7.2) and validates it.
+- `/info` lists the enabled packages with their versions, and the config hash covers
+  their settings, so an evaluation run records them.
+- The core test suite runs with no package enabled.
+
+### 8.3 Hook points
+
+For in-process packages.
+
+| Hook | Called | Used by pg-retrieve-wiki for |
 |---|---|---|
-| `get_links` | `doc_id`, `kind` (optional, list), `status` (optional), `limit`, `cursor` | the document's outgoing links in order: kind, attributes, whether it embeds, text, lines and pages, the status for this reader (7.7), the preferred readable target and `also`, or the reference with its URL |
-| `linked_from` | `doc_id` or an element address, `kind` (optional, list), `limit`, `cursor` | readable documents with links to it or to its elements (citing papers, wiki pages that quote a result), each with the kind, attributes, the target element and the linking lines and pages |
+| `after_store(doc, batch)` | after a document is stored, in the same transaction | link extraction, element validation, target re-resolution |
+| `after_delete(doc)` | after a document is deleted, in the same transaction | dropping elements, re-resolving incoming links |
+| `validate(batch)` | before a batch is stored; may reject it with a list of problems | payload elements and links |
+| `outline_fields(doc, reader)` | when `outline` is built | elements and link counts |
+| `render(doc, text, reader, options)` | when `get_document` or a resource returns text | embeds; must keep line numbers |
+| `chunk_context(doc)` | when chunks are built | plain metadata such as page title or parent topic, stored with the chunk |
+| `expand_hits(hits, reader)` | after fusion, before rerank, only when a request asks for it | graph expansion along links |
+| `routes()`, `mcp_tools()`, `instructions()` | at startup | its HTTP routes, MCP tools and server instructions |
+| `profile_changed(collection)` | after a profile change, in the background | re-validation and re-resolution |
 
-  The write tools (4.5) return the extracted links, the unresolved ones and any
-  narrowing warnings. The server instructions add: follow links with `get_links` and
-  `linked_from` rather than searching for titles; treat external references as leads
-  outside the corpus; in a `reject` collection, fix or remove broken links instead of
-  retrying the write.
-- The HTTP API exposes the same under `/documents/{id}/links` and
-  `/documents/{id}/linked-from`.
-- Ranking does not use links. Boosting by incoming link count is a possible later option
-  for the evaluation, not part of this section.
+Every hook that returns data receives the reader and must apply the core's access rules
+(1.5): it may only return data from documents the reader can read. A failing hook in a
+read path does not fail the read; the response says the package was skipped.
 
-### 7.9 Decisions taken
+### 8.4 What the core does not provide
 
-- The core models only metadata, aliases and links; everything domain-specific is a
-  profile, managed like lexicons (decided 2026-11-19, replacing a draft with persons,
-  identifiers and references as tables).
-- Person identities across documents are not modelled; authors are a filterable
-  metadata field and, per document, elements (appendix A). Disambiguation belongs to the
-  knowledge layer.
-- Markdown stays the source of truth for pages; page links are derived on every write
-  and checked there per collection, instead of by a lint pass.
-- The DELPHI wiki stays in git as its written form and is ingested as a collection
-  (decided 2026-11-23). Its relations to sources are typed links with attributes, stored
-  here; values such as results are embedded on read from their source document, never
-  written into the page. A git-held wiki checks a pull request with
-  `/collections/{c}/check`.
-- Links carry a kind and attributes declared in the profile, can target sections and
-  elements, and can embed their target (decided 2026-11-23).
-- What is stored about a link is the same for everyone; its status is computed per
-  reader, and a hidden target is indistinguishable from one the service does not hold.
-- One service instance; other catalogues and services are external references with
-  optional URL templates. No graph database at this scale.
+Typed links, document elements, embeds, backlinks, staleness, person or entity tables and
+rendering of relations. The core stores `doc_id`s, text, metadata and provenance; what
+documents mean to each other is the package's business.
+
+### 8.5 Contract for external packages
+
+What pg-retrieve-wiki and similar packages may rely on:
+
+- **Stable `doc_id`** per document, surviving re-ingest (3).
+- **`version`** of a document: a content hash, returned by every read and write.
+- **Span addressing** independent of chunking: lines, sections and pages (4), never chunk
+  ids. Chunks are an index, and there may be several sets of them per document.
+- **Read by id** with the reader's access applied (library, HTTP, MCP).
+- **Single-document write and delete** in collections where the caller has `write`: the
+  library and HTTP API replace a document with a `version` check (a stale version fails
+  and returns the current one) and record provenance (1, 4.6). This is the same ingest
+  path as bulk ingest, one document at a time.
+- **Arbitrary metadata** per document, indexed according to the collection's profile.
+- Section 8.3 hooks, for in-process packages.
+
+Not yet specified, and needed before pg-retrieve-wiki can be built (8.8).
+
+### 8.6 Companion packages and deployment packages
+
+Besides pg-retrieve-wiki (8.1 to 8.5), two more kinds of package build on the core:
+
+- **`pg-retrieve-chat`** (planned): a general chat frontend and agent loop. It handles
+  sign-in through an OIDC proxy, conversation storage, a streaming UI with Markdown,
+  LaTeX, visible tool calls and clickable citations, the agent loop, deterministic
+  context clearing with stubs and pinning, and an output guard that limits verbatim
+  quotation of restricted sources by the licence metadata of each hit. It reaches the
+  service as an ordinary MCP and HTTP client, and everything corpus-specific (collection
+  descriptions, system prompt, licence policy, branding) is configuration supplied by a
+  deployment package. It never needs the in-process hooks.
+- **Deployment packages**, below.
+
+pg-retrieve stays general. Everything specific to one corpus or institution lives in a
+**deployment package**, a separate repository that depends on pg-retrieve and holds no
+core code:
+
+| Package | For | Status |
+|---|---|---|
+| `pg-retrieve-delphi` (AMALDI) | the DELPHI Knowledge Base | planned; the reference deployment |
+| `pg-retrieve-mbi` | the institute information system | planned |
+
+AMALDI is the name of the DELPHI deployment as a whole: `pg-retrieve-delphi` configuring
+pg-retrieve, pg-retrieve-wiki and pg-retrieve-chat.
+
+A deployment package contains:
+
+- **Configuration**: example env file, endpoints, model names, collections and grants,
+  extension list (for example pg-retrieve-wiki). CERN or institute values are defaults here, never
+  in the core.
+- **Profiles and lexicons** (7.2, 2.6): the metadata fields, aliases and normaliser
+  vocabulary of its corpus. The scientific profile and its DELPHI mapping (appendix A)
+  are the first of these and move to `pg-retrieve-delphi`.
+- **Its own ingestion chain**: reads the source (for DELPHI the EOS Markdown tree, cards
+  and Docling JSON; for MBI whatever the information system provides), maps it to
+  documents, metadata and, where it has them, page provenance, and posts them through the
+  core's ingest API or CLI. The chain is an API client: it needs `write` on the target
+  collection, and only the service holds database credentials. The core knows nothing of
+  the source formats.
+- Optionally, container build files that layer these on the core image, and deployment
+  documentation for its platform.
+
+Rules: a package may depend on the core's public contract (8.5) only; the core never
+names a package; two packages can share one service instance (separate collections,
+profiles and grants) or run as separate instances. Evaluation stays in its own
+repository (CLAUDE.md).
+
+### 8.7 Decisions taken
+
+- The wiki layer is not part of this repository: it is the separate package pg-retrieve-wiki
+  (decided 2026-11-27, replacing the in-repo knowledge extension of 2026-11-25), so that
+  the core can be deployed as plain hybrid search.
+- Typed links with attributes, elements and embeds are stored in pg-retrieve-wiki's schema, not in
+  core tables. Access is checked per reader by pg-retrieve-wiki through the core's access rules.
+- The chat frontend and agent loop are a general package, `pg-retrieve-chat`, configured
+  by deployment packages; they are not part of the core and not DELPHI-specific (decided
+  2026-11-27). The packages are named `pg-retrieve-<role>`.
+- Corpus-specific configuration, profiles, lexicons and ingestion chains live in
+  deployment packages (`pg-retrieve-delphi`, `pg-retrieve-mbi`), not in the core (decided
+  2026-11-27).
+- The packages send document text only to the configured model endpoint, like the core
+  (CLAUDE.md "Licensing"); this includes the chat package's language model.
+- The core's write API is single-document put and delete with a version check; MCP write
+  tools are pg-retrieve-wiki's. pg-retrieve-wiki does not use this API (8.9); it
+  serves the plain-search user of review S1 and other clients.
+- Graph expansion and chunk context are hook points in the search pipeline, so that
+  pg-retrieve-wiki can improve retrieval without the core knowing about links.
+
+### 8.8 Open points in the contract
+
+Found in the review of 2026-11-27. Each needs a decision and a place in the spec.
+
+1. **Whole-document write is not specified.** 8.5 promises single-document put and delete
+   with a `version` check, but 1.6 only defines the chunk-batch endpoint, where the
+   client chunks and may embed. A put that takes Markdown, chunks and embeds on the
+   server, and returns the new `version`, belongs in the ingest section, still to write.
+2. **Visibility API for packages.** Link status is computed per reader and a hidden target
+   must look like a missing one (knowledge 7). A package needs a call that takes a reader
+   and document ids, and returns which are readable, across collections, without
+   revealing the others.
+3. **Alias and id resolution.** Resolving a reference needs a core call from alias or id
+   (7.4) to documents, across collections, filtered by 2.
+4. **Change feed.** A package running as a separate client has no `after_store` hook.
+   It needs a way to learn that documents changed or were deleted: a poll on
+   `updated_at` and `version`, or a webhook.
+5. **`chunk_context` and the index fingerprint.** If a hook adds page titles to chunks,
+   does the text change the embeddings? Then the hook's output is part of the index
+   definition (3.2) and its version part of the fingerprint, or the context is
+   metadata only and never embedded. Decide which; the second is simpler.
+6. **`expand_hits` and evaluation.** It needs a per-request switch and its own score
+   component, like the other stages, so the evaluation can compare with and without it.
+7. **Page provenance** for citations stays open until page markers or the Docling JSON
+   fallback are decided (CLAUDE.md "Page markers").
+8. **Hit metadata and full text** (review G2, G3): `search` and `get_chunk` should return
+   named profile fields (licence, source URL) and optionally the full chunk text.
+9. **Superseded chunks** (G4): a chunk id that no longer exists must return a
+   "superseded" error with the current document `version`.
+10. **Deletions** (G8): a mirror mode that deletes documents absent from the manifest.
+11. ~~Two writers (G9)~~ **Decided 2026-11-28:** for a wiki kept in Git, Git is the only
+    writer to the index; see 8.9.
+12. **Per-collection query expansion and instructions** (G12), and several group providers
+    at once (G13).
+13. **Identity of the chat server** (G6): token exchange for acting as a user.
+
+The scenario walk-through behind items 8 to 13 is in `docs/design-review-2026-11-27.md`.
+
+### 8.9 The wiki write path (decided 2026-11-28)
+
+Binding for pg-retrieve-wiki; the core only provides what 8.5 lists.
+
+- **Git is the single writer.** A wiki kept in Git (the DELPHI case) reaches the index
+  only through ingest. Agents and users never write its pages to the database. An edit is
+  a proposal: a branch and merge request in GitLab. After the merge, CI ingests the
+  changed pages, so the index, the links and the public site follow Git. Rollback is
+  `git revert` through a merge request.
+- **One write backend**, `git-mr`, with the Git host behind a small interface (GitLab
+  first). Review is a policy per path, not a second backend: a collection may auto-merge
+  every proposal when CI passes and still has Git for history, attribution, revert and
+  audit. There is no database-only write path in pg-retrieve-wiki; one can be added behind
+  the same interface if a deployment without Git ever needs it.
+- **Links are text.** Authors and agents write links in the Markdown, with kind and
+  attributes inline (`[[id#section]]{.kind attr=value}`). Link rows in SQL (`links`,
+  `link_targets`) are derived from that text on every ingest and from payload links of the
+  ingestion chain. They are a rebuildable cache and are never edited. Backlinks are always
+  derived. A symmetric relation is declared as an inverse pair in the profile and written
+  on one side only.
+- **Checking.** A stateless call, `/collections/{c}/check`, takes page texts and reports
+  unresolved targets, ambiguous or empty element selections and attributes that do not
+  fit the kind, without storing anything. `propose_edit` runs it and returns the problems
+  to the agent before the merge request opens. CI runs it on every merge request, on the
+  whole wiki when a page is deleted or renamed, and nightly on `main` (an issue, not a
+  block). Renames use `git mv` plus the old id as an alias (7.4). The check uses a token
+  that reads all collections, so per-reader link status is not linted.
+- **Review in the UI** (pg-retrieve-chat). A proposal is a card with the rendered diff,
+  rationale, CI result and status (from a GitLab webhook or polling). Reviewers have a
+  queue with Approve, Request changes and Comment, calling the GitLab API. A history of
+  merged requests with Revert (itself a merge request).
+- **Identity.** Chat and GitLab both use CERN SSO; the account name from the OIDC claim
+  maps to the GitLab user, verified through the GitLab API. Each user connects GitLab once
+  through OAuth; merge requests, comments and approvals use the user's own token, so
+  GitLab's rules (author cannot approve, `CODEOWNERS`) apply. A bot account may only open
+  proposals as a fallback and never approves. GitLab decides who may approve; reading
+  rights stay with pg-retrieve's groups. Unverified at CERN: OAuth applications on GitLab,
+  webhooks reaching the PaaS, branch creation by a bot (check, then record in
+  `docs/cern-infrastructure.md`).
+- **Tools the agent has**: `propose_edit(path, new_text, rationale)`, the search and read
+  tools, and ready-to-paste anchors from `outline` (`doc#4.2`, `doc#result:key`). Values
+  are quoted with selection links (type and field values), not element ids. The editing
+  skill carries the syntax, the profile's link kinds and attributes, and examples. There
+  are no `wiki_link` or `wiki_unlink` tools in v1.
+- **Review capacity** is the limit. Trust levels: CI-guarded auto-merge for typos and
+  "see also" links by trusted agents; a human for anything that changes a quoted result
+  or a conclusion; batching of small edits. Editors are named in `CODEOWNERS`; whether
+  one may merge their own request is undecided.
 
 ## Appendix A. Scientific profile and the DELPHI mapping
+
+This appendix covers the core part of the profile. It is DELPHI-specific and belongs to
+the deployment package `pg-retrieve-delphi` (8.6); it stays here as the worked example
+until that repository exists. Element types, link kinds and the mapping of results,
+references and the wiki are in appendix A of `docs/spec-knowledge.md`, for pg-retrieve-wiki.
 
 ### A.1 What the DELPHI corpus provides
 
@@ -1300,18 +1180,8 @@ Measured on 2026-11-19:
 - `md/authors.jsonl`: per document an ordered author list (name, affiliations, some
   INSPIRE, ORCID and ROR ids) and, for theses, supervisors. 183,214 author entries; 351
   documents have more than 100 authors (up to 2,446).
-- Per-document cards: `topics`, `detectors`, `data_years`.
-- Card `measurements` (measured 2026-11-23): 15,112 in 3,277 cards, with fields
-  `quantity`, `value` (a string such as `0.118` or `< 1.5 %`), `stat`, `syst`, `theo`,
-  `unit`, `sqrt_s_gev`, `method`, `section`, `preliminary`, `reliable`. 2,018 of them
-  repeat a `quantity` and `sqrt_s_gev` already used in the same card, so these two fields
-  do not identify a result. Card `limits`: 3,960, with `quantity`, `bound`, `cl`,
-  `section`. Cards are LLM output and are regenerated with new card versions.
-- Author names are unique within each document's list in `authors.jsonl` (183,214
-  entries, no repeats).
-- References exist only as bibliography sections in the Markdown, clean for born-digital
-  documents and noisy for scans. Nothing is extracted yet.
-- The source documents contain no wikilinks; the wiki pages built from them upstream do.
+- Per-document cards: `topics`, `detectors`, `data_years`, plus measurements and limits
+  used only by pg-retrieve-wiki.
 
 ### A.2 The `scientific` profile
 
@@ -1338,57 +1208,7 @@ Measured on 2026-11-19:
     "inspire": {"from": "inspire"},
     "cds":     {"from": "cds"}
   },
-  "link_kinds": {
-    "cites": {}, "erratum_of": {}, "supersedes": {}, "see_also": {},
-    "quotes":     {"targets": ["result", "limit", "quotation", "figure", "table", "equation"],
-                   "attrs": {"template": {"type": "string"}}},
-    "identifies": {"targets": ["author"]}
-  },
-  "element_types": {
-    "result": {
-      "source": "payload",
-      "fields": {"quantity": {"type": "string", "required": true},
-                 "value": {"type": "string|number", "required": true},
-                 "stat": {"type": "string|number"}, "syst": {"type": "string|number"},
-                 "theo": {"type": "string|number"}, "unit": {"type": "string"},
-                 "sqrt_s_gev": {"type": "number"}, "variant": {"type": "string"},
-                 "method": {"type": "string"}, "preliminary": {"type": "bool"},
-                 "reliable": {"type": "bool"}},
-      "key": ["quantity", "sqrt_s_gev", "variant"],
-      "filter": ["quantity", "sqrt_s_gev", "preliminary", "reliable"],
-      "templates": {"inline": "{quantity} = {value}{? ± {stat} (stat)}{? ± {syst} (syst)}{? ± {theo} (theo)}{? {unit}}{? at √s = {sqrt_s_gev} GeV} [{doc_id}{? p. {pages}}]"}
-    },
-    "limit": {
-      "source": "payload",
-      "fields": {"quantity": {"type": "string", "required": true},
-                 "bound": {"type": "string", "required": true},
-                 "cl": {"type": "number"}, "variant": {"type": "string"}},
-      "key": ["quantity", "cl", "variant"],
-      "filter": ["quantity"],
-      "templates": {"inline": "{quantity} {bound}{? at {cl} CL} [{doc_id}{? p. {pages}}]"}
-    },
-    "author": {
-      "source": "payload",
-      "fields": {"name": {"type": "person", "required": true},
-                 "position": {"type": "int"}, "role": {"type": "keyword"},
-                 "affiliations": {"type": "keyword[]"},
-                 "orcid": {"type": "string"}, "inspire": {"type": "string"}},
-      "key": ["name"],
-      "filter": ["name", "role", "affiliations", "orcid"],
-      "templates": {"inline": "{name}{? ({affiliations})}"}
-    },
-    "quotation": {
-      "source": "payload",
-      "fields": {"label": {"type": "string", "required": true}},
-      "key": ["label"],
-      "templates": {"inline": "“{text}” [{doc_id}{? p. {pages}}]"}
-    }
-  },
-  "url_templates": {
-    "doi": "https://doi.org/{value}",
-    "arxiv": "https://arxiv.org/abs/{value}",
-    "inspire": "https://inspirehep.net/literature/{value}"
-  }
+  "wiki":      { ... }   // owned by pg-retrieve-wiki
 }
 ```
 
@@ -1397,26 +1217,8 @@ notes without every collaboration paper.
 
 ### A.3 DELPHI ingest mapping
 
-- The ingest CLI merges `authors.jsonl` (names in order, supervisors) and the card into
-  the metadata it posts. Affiliations and person ids are kept in the metadata as
-  delivered but are not declared fields.
-- References: once delphi-knowledge-base extracts reference lists (from INSPIRE or the
-  bibliography sections), the ingest CLI posts them as `payload` links of kind `cites`,
-  with the cited identifier as `scheme:value` when known and the raw text always.
-- Results and limits: the ingest CLI posts the card's `measurements` as `result`
-  elements and its `limits` as `limit` elements, with the card's `section` for line and
-  page provenance. Where several entries share `quantity` and `sqrt_s_gev`, it sets
-  `variant` to their order among those entries and marks their keys `unstable`, until
-  delphi-knowledge-base supplies a stable `variant` (for example the method or channel
-  as a short label). Wiki pages should reach unstable results by selection
-  (`![[doc]]{.quotes type=result quantity=... method=...}`) rather than by key.
-- Authors: the ingest CLI posts each entry of `authors.jsonl` as an `author` element
-  with its position, and supervisors with `role: supervisor`. The `authors` and
-  `supervisors` metadata fields stay as they are for document filters.
-- Quotations are posted by whoever selects them, with a short `label`, the quoted text
-  and its section or lines. None exist yet.
-- The wiki (`wiki/` in delphi-knowledge-base) is ingested from git as its own
-  collection. Its pages quote results with `![[...]]{.quotes ...}` instead of copying
-  values, and a person page links to the person's authorships with
-  `[[doc#author:...]]{.identifies}`. Converting the existing pages is work for that
-  repository.
+- The ingest CLI merges `authors.jsonl` (names in order, supervisors) and the card
+  (`topics`, `detectors`, `data_years`) into the metadata it posts. Affiliations and
+  person ids are kept in the metadata as delivered but are not declared fields.
+- With pg-retrieve-wiki enabled, it also posts results, limits, authors and references as
+  pg-retrieve-wiki specifies (carried over from `docs/spec-knowledge.md` appendix A.3).
