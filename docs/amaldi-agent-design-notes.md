@@ -131,6 +131,23 @@ section 8.6). Section 1 says which requirement lands where.
     pointer names the arXiv id with its version (for example `hep-ex/0003002v1`).
   Which version each corpus document is (the `source.pdf` names `__cds`, so mostly the
   CDS copy) must be recorded by the catalogue step, so the rule can tell them apart.
+- Which version to convert (2026-11-29): the version of record when it is open access,
+  otherwise the preprint.
+  - Open access means an open licence on the article (for example CC BY), as stated by
+    the INSPIRE record, the CDS record or the publisher. Free to read under a publisher's
+    own user licence (such as an open archive) does not count.
+  - Values can change in refereeing. A citation from a preprint text says "preprint;
+    values may differ from the published version" next to the pointer to the version of
+    record. Cards extracted from a preprint carry the preprint's values, and HEPData
+    usually holds the published ones, so a mismatch in the HEPData comparison may be a
+    version difference rather than an extraction error.
+  - The rule picks the better text, not an open one: the CERN preprints checked from
+    1983 to 1999 state no licence, so their `rights` stays `unknown`.
+  - The choice is made upstream, in the knowledge-base repository's catalogue and
+    conversion step, which records per document the version of the text (`preprint` or
+    `published`), the licence of that version, and the journal reference and DOI of the
+    version of record. `pg-retrieve-delphi` passes them through. Switching a paper to
+    its published version changes the text, so the service replaces and re-embeds it.
 
 ### Public Quartz site (GitLab Pages CI)
 
