@@ -29,11 +29,16 @@ package, so that anyone can deploy just the hybrid search:
   deployment packages. `pg-retrieve-web` (planned): websites to Markdown, sitemap and
   conditional requests, sign-in by secret, never around bot protection.
   `pg-retrieve-inspire` (proposed): papers by INSPIRE query or id list. Spec 8.6.1.
-- **pg-retrieve-chat** (separate repository, planned): a general chat frontend and agent
-  loop that uses the service through MCP and HTTP, with sign-in, conversation storage,
-  context management and a licence-aware output guard. Corpus specifics are configuration
-  from a deployment package. AMALDI is the DELPHI deployment: `pg-retrieve-delphi` plus
-  the packages above. Notes: `docs/amaldi-agent-design-notes.md`.
+- **pg-retrieve-agent** (separate repository, planned): the general agent loop, using
+  the service through MCP and HTTP, with conversation state, context management and a
+  rights-aware output guard. Offers the OpenAI Responses API (server-side state and
+  tools, typed events) and Chat Completions for compatibility, with a bearer token.
+  Passes the caller's token on to the core.
+- **pg-retrieve-chat** (separate repository, planned): the general chat UI on top of
+  pg-retrieve-agent: sign-in, conversations, streaming display, citations. Corpus
+  specifics of both are configuration from a deployment package. AMALDI is the DELPHI
+  deployment: `pg-retrieve-delphi` plus the packages above. Notes:
+  `docs/amaldi-agent-design-notes.md`.
 - **pg-retrieve-wiki** (separate repository, not started): typed links with attributes, document
   elements, embeds, staleness and agent editing tools, for a wiki that quotes its
   sources, with domain plugins such as `pg-retrieve-wiki-hep`. It owns its own schema (`wiki.*`)
@@ -59,8 +64,8 @@ package, so that anyone can deploy just the hybrid search:
   `docs/cern-ml-helpdesk-discussion-points.md`. Its outcomes section is the reason for
   the pluggable model backends below.
 - **Consumers.**
-  - The prototype UI: a small JS Markdown viewer with chat. Later `pg-retrieve-chat`,
-    with its agent loop, as a client of the service.
+  - The prototype UI: a small JS Markdown viewer with chat. Later `pg-retrieve-chat`
+    on top of `pg-retrieve-agent`, a client of the service.
   - Other agents via MCP.
   - The source-code MCP (delphi-pam-mcp) stays a separate service. Do not merge it in.
 
@@ -108,8 +113,9 @@ package, so that anyone can deploy just the hybrid search:
   collection: `read`, `write` or `admin`, granted to principals or groups, with service
   administrators from config. A collection a principal cannot read is invisible, not
   forbidden. Authentication and group membership are plugins: pg-retrieve-issued tokens
-  always work, OIDC (CERN SSO, Authentik) and group sources (token claims, CERN
-  e-groups, static lists) are selected by config. Several groups such as different
+  always work, OIDC (CERN SSO, Authentik; several issuers at once) and group sources
+  per issuer (token claims, LDAP for CERN e-groups, the Authentik API, static lists) are
+  selected by config. Several groups such as different
   experiments share one service. Bulk re-embedding is an admin operation. Spec:
   `docs/spec.md` section 1.
 - **Deployment.** A container image with config from env and secrets, and no local
