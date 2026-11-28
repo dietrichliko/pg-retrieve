@@ -1022,6 +1022,8 @@ Besides pg-retrieve-wiki (8.1 to 8.5), two more kinds of package build on the co
   service as an ordinary MCP and HTTP client, and everything corpus-specific (collection
   descriptions, system prompt, licence policy, branding) is configuration supplied by a
   deployment package. It never needs the in-process hooks.
+- **Source packages**: generic ingestion chains for one kind of source, configured by a
+  deployment package (8.6.1).
 - **Deployment packages**, below.
 
 pg-retrieve stays general. Everything specific to one corpus or institution lives in a
@@ -1030,8 +1032,8 @@ core code:
 
 | Package | For | Status |
 |---|---|---|
-| `pg-retrieve-delphi` (AMALDI) | the DELPHI Knowledge Base | planned; the reference deployment |
-| `pg-retrieve-mbi` | the institute information system | planned |
+| `pg-retrieve-delphi` (AMALDI) | the DELPHI Knowledge Base | scaffolded; the reference deployment |
+| `pg-retrieve-mbi` | the institute information system: papers, the institute website, internal sites | scaffolded (papers) |
 
 AMALDI is the name of the DELPHI deployment as a whole: `pg-retrieve-delphi` configuring
 pg-retrieve, pg-retrieve-wiki and pg-retrieve-chat.
@@ -1058,6 +1060,49 @@ names a package; two packages can share one service instance (separate collectio
 profiles and grants) or run as separate instances. Evaluation stays in its own
 repository (CLAUDE.md).
 
+#### 8.6.1 Source packages
+
+A source package is an ingestion chain for one kind of source that is the same for every
+corpus. It holds code and no corpus: a deployment package supplies its configuration
+(sites, queries, collections, schedules, secrets) and runs its jobs (10.8). Like every
+ingestion chain it is an API client with `write` on its collections.
+
+| Package | Source | Status |
+|---|---|---|
+| `pg-retrieve-web` | websites, public or behind a sign-in | planned |
+| `pg-retrieve-inspire` | papers selected by an INSPIRE-HEP query or identifier list, with metadata refresh and arXiv versions | proposed; the MBI chain is its first draft |
+
+**`pg-retrieve-web`.** Turns the pages of configured sites into documents and keeps them
+current.
+
+- **Configuration per site**: start URLs or a sitemap, include and exclude URL patterns,
+  the target collection, the default `rights`, an optional sign-in (below), a request
+  rate and a user agent naming the deployment.
+- **Fetching** is the package's own: it reads the sitemap and fetches only pages whose
+  `lastmod` changed, and otherwise uses conditional requests (`ETag`,
+  `If-Modified-Since`), so a daily run transfers little. It honours `robots.txt`.
+- **Extraction** of the main content to Markdown uses a library without a browser
+  (candidate: Trafilatura), given the fetched HTML. Pages that need JavaScript to render
+  are out of scope until a site needs them.
+- **Documents**: one per page. `doc_id` is derived from the canonical URL (scheme and
+  host dropped, path normalised); the frontmatter carries the URL, title, language, page
+  date and fetch time; `source` holds the URL, so a client links to the live page as the
+  original. Pages are reported without page numbers.
+- **Sign-in**: a site may need credentials, given to the job as a secret (a session
+  cookie, a header, or a service account for the site's API). Protected pages go to a
+  separate collection whose read grants match who may see them on the site (1); they are
+  never written to a public collection. For platforms with an API (wikis, document
+  management), reading the API is preferred to scraping their pages.
+- **Access by agreement only.** The package never works around bot protection (a
+  challenge page, a block of unknown clients). A site behind one is crawled only after
+  the site owner allows it, by an allowlisted address or a secret header, or provides an
+  export instead.
+- **Removal**: a page answering 404 or 410 is deleted from the collection; a page that
+  failed for any other reason is kept. A run that could not read the sitemap prunes
+  nothing (10.8).
+- **Outbound**: the job sends requests only to the configured sites; page text goes only
+  to the service.
+
 ### 8.7 Decisions taken
 
 - The wiki layer is not part of this repository: it is the separate package pg-retrieve-wiki
@@ -1071,6 +1116,9 @@ repository (CLAUDE.md).
 - Corpus-specific configuration, profiles, lexicons and ingestion chains live in
   deployment packages (`pg-retrieve-delphi`, `pg-retrieve-mbi`), not in the core (decided
   2026-11-27).
+- Ingestion of a kind of source that recurs across corpora (websites, INSPIRE-HEP) is a
+  generic source package configured by deployment packages, not code in each deployment
+  package (decided 2026-11-28). The web source never bypasses bot protection.
 - The packages send document text only to the configured model endpoint, like the core
   (CLAUDE.md "Licensing"); this includes the chat package's language model.
 - The core's write API is single-document put and delete with a version check; MCP write
@@ -1372,7 +1420,58 @@ it walks the directory the user names, uses the relative path without extension 
 prunes. It reads no sidecars and knows no corpus. Corpus-specific chains (8.6) use the
 same client library, `pg_retrieve.client`, and the same endpoints.
 
-### 10.8 Decisions taken
+### 10.8 Scheduled ingestion
+
+The service has no scheduler and runs no ingestion of its own. Keeping a collection
+current is the job of the package that owns the corpus (8.6), run on a schedule outside
+the service. The core only makes repeated runs cheap and safe.
+
+**Jobs.** A package exposes ingestion as commands that can be re-run at any time, each
+doing one step: fetch metadata, detect new versions, convert, synchronise. A
+synchronising run follows one pattern:
+
+1. Build the manifest of the documents it holds (`doc_id`, `version`, `metadata_hash`).
+2. Send it to `diff` (10.5) and upload only `to_upload`.
+3. Prune only when the job is configured to, never after a partial fetch (below).
+
+An unchanged document costs one manifest line. A metadata-only change is an update
+without chunking or embedding (10.2). Only changed text is chunked and embedded (10.3).
+
+**Schedules are deployment configuration.** The reference platform runs each job as a
+Kubernetes CronJob with the package's container image and one command. Elsewhere the
+same commands run from cron, a systemd timer or a CI schedule. The core spec fixes no
+frequency. Each package documents the jobs it offers and a suggested schedule.
+
+**Credentials.** A job authenticates with a pg-retrieve token holding `write` on its
+collections (1); pruning also needs `write`, re-embedding `admin`. It never holds
+database credentials. The token is a secret of the job, not of the service.
+
+**State of a job.** The service keeps no local state, and a job should not need to
+either. What a job needs between runs belongs in one of three places:
+
+- the corpus source of truth, such as a registry or the documents themselves in a Git
+  repository, so additions have history and review;
+- a cache that can be rebuilt (fetched metadata, converted Markdown), on a persistent
+  volume or object storage, or simply rebuilt each run;
+- the collection itself, which `diff` compares against.
+
+**Failures.** A job exits non-zero on any failure, so the scheduler reports it. It
+writes the documents it could build and leaves the others as they are. A job that could
+not fetch its whole source must not prune, because a short manifest would delete
+documents that still exist; the prune guard (10.5) is the second line of defence. A
+failed run is repaired by the next one, since every step is idempotent.
+
+**Outbound requests.** Metadata lookups by an ingestion job (for example a literature
+database queried by identifier) send identifiers only, never document content. Content
+goes only to the configured model endpoint, and only from the service or a worker
+posting chunks (10.4). A job observes the rate limits of the sources it queries.
+
+**Concurrency.** Two runs of the same job must not overlap: the scheduler forbids it
+(for a CronJob, `concurrencyPolicy: Forbid`). Different jobs writing the same document
+are safe at the level of the API, as the last write wins, but should be avoided: one job
+owns the text of a document, and metadata comes from the same job or through it.
+
+### 10.9 Decisions taken
 
 - A document is stored once per collection; chunks, vectors and lexical data belong to
   indexes (decided 2026-11-28).

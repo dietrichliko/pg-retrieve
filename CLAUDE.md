@@ -25,6 +25,10 @@ package, so that anyone can deploy just the hybrid search:
 - **pg-retrieve-mbi** (separate repository, scaffolded 2026-11-28): the institute's
   papers, added by arXiv id and enriched from INSPIRE-HEP on a schedule, where a new
   arXiv version replaces the document and is re-embedded. Own ingestion chain.
+- **Source packages** (separate repositories): generic ingestion chains configured by
+  deployment packages. `pg-retrieve-web` (planned): websites to Markdown, sitemap and
+  conditional requests, sign-in by secret, never around bot protection.
+  `pg-retrieve-inspire` (proposed): papers by INSPIRE query or id list. Spec 8.6.1.
 - **pg-retrieve-chat** (separate repository, planned): a general chat frontend and agent
   loop that uses the service through MCP and HTTP, with sign-in, conversation storage,
   context management and a licence-aware output guard. Corpus specifics are configuration
