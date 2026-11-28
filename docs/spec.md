@@ -1108,7 +1108,11 @@ Besides pg-retrieve-wiki (8.1 to 8.5), more kinds of package build on the core:
   The agent therefore owns the context: thinning it, pinning, and which MCP servers and
   tools the model sees. The guard and the access checks apply whichever client is used.
   Which parts of the Responses API third-party clients support is to be checked before
-  the agent is specified in detail. Everything corpus-specific
+  the agent is specified in detail. Candidate framework for the loop: PydanticAI
+  (explicit message history, so thinning stays deterministic; MCP servers as toolsets;
+  OpenAI-compatible model endpoints), to be confirmed in the agent's own spec. The core
+  uses no RAG framework: its value is the SQL of sections 6 and 13, which such
+  frameworks do not provide. Everything corpus-specific
   (collection descriptions, system prompt, guard policy) is configuration from a
   deployment package.
 - **`pg-retrieve-chat`** (planned): the general chat UI. It signs the user in through
