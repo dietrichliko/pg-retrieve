@@ -4,8 +4,8 @@ Status: in progress. This is the core: the hybrid search service, deployable on 
 Sections written so far: collections and access control (1), the lexical normaliser (2),
 indexes (3), MCP server (4), figures, tables and equations in the chunker (5), lexical
 backends (6), metadata, profiles and aliases (7), extensions and companion packages (8),
-documents and chunks (9), ingest (10), the HTTP API (11), the chunker (12) and the search
-pipeline (13), with the scientific profile in appendix A. Still to write: configuration.
+documents and chunks (9), ingest (10), the HTTP API (11), the chunker (12), the search
+pipeline (13) and configuration (14), with the scientific profile in appendix A.
 Each component gets its section here before implementation.
 
 The wiki layer (typed links with attributes, document elements, embeds, agent editing
@@ -1567,7 +1567,7 @@ items 2 and 3).
 
 ### 11.6 `/info`
 
-Returns the service version, a hash of the effective configuration, the enabled packages
+Returns the service version, a hash of the effective configuration (14.6), the enabled packages
 with versions, the models in use per stage (backend, model name, fingerprint, dimension),
 the lexical backend, the default index per readable collection, and the profile and
 lexicon versions. It lets an evaluation run record exactly what it measured (CLAUDE.md).
@@ -1847,8 +1847,8 @@ A chunk's `text` is what both legs index, built from the span with the removals 
 What each leg adds:
 
 - **Lexical leg.** The normaliser (2) runs on `text`, and on the heading path and the
-  document title, which are added to the chunk's `tsvector` (6.3) with weight A (the
-  text has weight D). `ts_rank_cd` ranks a match in a heading higher; the BM25 ranker
+  document title, which are added to the chunk's `tsvector` (6.3) with weight A. The
+  prose and symbol parts of 2.4 keep their own weights, which must not be A. `ts_rank_cd` ranks a match in a heading higher; the BM25 ranker
   (6.4) ignores weights and counts those terms like body text. Whether headings help is
   for the evaluation; the option `index_headings` (default on) turns them off.
 - **Vector leg.** The embedding input is the model's document prefix (from the
@@ -2143,6 +2143,267 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
 4. **`max_per_doc`.** 3 is a guess; agents reading outlines may prefer 1 with more
    documents.
 5. **Shared caches** across replicas, if the deployment runs more than one.
+
+## 14. Configuration
+
+### 14.1 Purpose and principles
+
+Everything that differs between deployments is configuration: endpoints, model names,
+credentials, sizes, weights and feature flags (CLAUDE.md "Config"). Written 2026-11-28;
+proposed until the open points (14.9) are settled.
+
+- **One model.** A single typed configuration object (Pydantic), read once at start-up and
+  validated completely before the service accepts requests. Unknown keys are errors, so a
+  misspelt key does not silently fall back to a default. A change needs a restart; there
+  is no reload.
+- **Generic defaults.** Defaults suit local development: PostgreSQL on localhost and no
+  model endpoint. No CERN or institute value is a default in code; those live in the
+  example files of the repository and in deployment packages (8.6).
+- **Runs on PostgreSQL alone.** With no model endpoint configured, the service runs
+  lexical search only: indexes have no vector leg, and expansion and rerank are off.
+  Every model stage is an addition, never a requirement.
+- **Secrets are separate.** API keys, database passwords and signing keys never appear in
+  the configuration file, in `/info`, in logs or in the config hash.
+
+### 14.2 Sources
+
+In increasing priority:
+
+1. **Defaults** in code (14.4).
+2. **A YAML file** at the path in `PG_RETRIEVE_CONFIG` (default none). On OpenShift this
+   is a ConfigMap. Values may reference the environment as `${NAME}` or
+   `${NAME:-default}`; a reference to an unset variable without default is an error.
+3. **Environment overrides** for any key, as `PGR_` plus the key path in capitals with
+   `__` between levels: `PGR_SEARCH__RRF__K=40`. Meant for tests and quick changes, not
+   as the main way to configure.
+4. **Secrets** by name, each from an environment variable or, with the suffix `_FILE`,
+   from a file (a mounted Kubernetes secret): `PGR_MODEL_API_KEY` or
+   `PGR_MODEL_API_KEY_FILE`. The configuration refers to a secret by name
+   (`api_key_secret: PGR_MODEL_API_KEY`), never by value.
+
+The database connection also honours the libpq variables (`PGHOST`, `PGPORT`, `PGUSER`,
+`PGDATABASE`, `PGPASSWORD`, `PGSSLMODE`), so the same `.env` serves `psql`, the skills
+and the service.
+
+### 14.3 Models
+
+Models are declared once, by name, and referred to by name from indexes and stages.
+
+```yaml
+models:
+  endpoints:
+    gateway:
+      base_url: ${MODEL_BASE_URL}
+      api_key_secret: PGR_MODEL_API_KEY
+      timeout_ms: 30000
+      max_concurrency: 8          # requests in flight to this endpoint
+  embedding:
+    gemma:
+      backend: openai             # or local
+      endpoint: gateway
+      model: embeddinggemma-300m  # the name the endpoint knows
+      repository: google/embeddinggemma-300m
+      revision: <commit or tag>
+      dimension: 768
+      normalise: true             # L2-normalise vectors before storing
+      query_prefix: "task: search result | query: "
+      document_prefix: "title: none | text: "
+      max_input_tokens: 2048
+      batch_size: 64
+  chat:
+    small:
+      backend: openai
+      endpoint: gateway
+      model: <chat model>
+      max_tokens: 256
+      temperature: 0
+  local:
+    model_dir: /models            # GGUF files for the local backend, workers only
+```
+
+- **Fingerprint.** An embedding model's fingerprint is the first 16 hex digits of the
+  SHA-256 of the canonical JSON of `repository`, `revision`, `dimension`, `normalise`,
+  `query_prefix` and `document_prefix`. The backend, endpoint and serving name are not
+  part of it: vectors from the `openai` and `local` backends of the same model are meant
+  to be interchangeable, which the compatibility check verifies (CLAUDE.md "Embedding
+  compatibility"). An index stores the fingerprint and the full model entry (3.2); a
+  configuration whose entry for that name has a different fingerprint leaves the index
+  unusable for the vector leg until it is changed back or a new index is built.
+- **Prefixes** are configuration per model, never code (CLAUDE.md "Task prompts"). The
+  values above are examples for EmbeddingGemma, not defaults.
+- **Dimension check.** At start-up the service embeds one short text per `openai`
+  embedding model in use and compares the length with `dimension`. A mismatch makes the
+  indexes using that model unavailable for the vector leg and is reported by `/ready`
+  and `/info`; lexical search continues.
+- **Endpoint check.** At start-up `GET /v1/models` must list every configured model of
+  that endpoint; a missing model is reported the same way. An unreachable endpoint is a
+  warning, not a failure: the service starts with the affected stages degraded.
+
+### 14.4 Keys and defaults
+
+Every key the other sections name, with its default. Sizes in characters, times in
+milliseconds unless the name says otherwise.
+
+```yaml
+server:
+  host: 0.0.0.0
+  port: 8080
+  public_url: http://localhost:8080   # used in links and OIDC redirects
+  cors_origins: []
+  log_level: info
+  log_format: json                    # or text
+
+database:
+  schema: pg_retrieve                 # the service's own schema (9.2)
+  pool_min: 1
+  pool_max: 10
+  statement_timeout_ms: 30000         # default for statements outside search
+
+auth:                                 # section 1.10
+  providers: [token]
+  groups: [static]
+  admins: []
+  group_cache_ttl: 300
+
+index:
+  defaults:                           # for the default index of a new collection (3.3)
+    chunker: markdown
+    chunker_options: {}               # section 12.4; empty means the chunker's defaults
+    embedding: null                   # a name from models.embedding; null: lexical only
+    normaliser: none                  # or physics (2)
+    lexicon: null                     # e.g. physics@latest
+    lexical_backend: auto             # auto, tsvector or pg_textsearch (6.2)
+  vector_type: halfvec                # or vector (9.2)
+
+lexical:
+  ranker: ts_rank_cd                  # or bm25 (6.2)
+  bm25: {k1: 1.2, b: 0.75, max_candidates: 20000, refresh_interval_s: 600}
+lexicon:
+  max_bytes: 1048576
+
+ingest:
+  max_chars: 20000000
+  prune_max_fraction: 0.2
+  embed_concurrency: 4                # embedding jobs per service instance (10.2)
+embed:
+  cache: true                         # vector reuse by chunk text (10.3)
+chunks:
+  history_days: 30
+changes:
+  retention_days: 30
+
+search:
+  timeout_ms: 15000
+  db_timeout_ms: 5000
+  original_weight: 2
+  lex_k: 50
+  vec_k: 50
+  fuse_k: 30
+  snippet_chars: 300
+  max_per_doc: 3
+  limit_max: 50
+  rrf: {k: 60, top_bonus: 0}
+  vec: {ef_search: 100, max_scan_tuples: 20000, exact_max: 5000}
+  expand:
+    enabled: false
+    backend: prompt                   # or qmd
+    model: null                       # a name from models.chat
+    prompt: default                   # a prompt name (14.5)
+    max_lex: 2
+    max_vec: 2
+    hyde: false
+    timeout_ms: 3000
+  rerank:
+    enabled: false
+    backend: llm                      # or cross-encoder
+    model: null                       # models.chat for llm, a local model for cross-encoder
+    prompt: default
+    max_chars: 2000
+    concurrency: 4
+    timeout_ms: 5000
+    blend: position                   # or replace
+    position_weights: [[3, 0.75], [10, 0.6], [null, 0.4]]
+  cache:                              # in-process LRU sizes (13.10)
+    query_embeddings: 10000
+    expansions: 2000
+    rerank_scores: 50000
+
+mcp:
+  path: /mcp
+  max_chars: 12000
+
+extensions:
+  enabled: []                         # entry point names of in-process packages (8)
+```
+
+- Defaults that the evaluation should be able to change per request (13.1) are the
+  request's default, not a ceiling. Ceilings are separate keys (`search.limit_max`).
+- `expand.enabled` and `rerank.enabled` default to off, because they need a model; a
+  deployment turns them on with a model name.
+
+### 14.5 Prompts
+
+The expansion and rerank prompts are text with a name and a version, shipped with the
+package as defaults and overridable by configuration:
+
+```yaml
+prompts:
+  expand_physics:
+    version: 1
+    text: |
+      ...
+```
+
+The name and version, not the text, go into caches (13.3, 13.8) and the config hash, so
+changing a prompt means changing its version. A prompt referenced by a stage but not
+defined is a start-up error.
+
+### 14.6 The config hash and `/info`
+
+- The **config hash** is the first 16 hex digits of the SHA-256 of the canonical JSON of
+  the effective configuration sections that can change results: `models` (without
+  endpoints' URLs and secrets), `index`, `lexical`, `search`, `prompts` (names and
+  versions) and `extensions`. Hosts, pools, timeouts of the database, logging and auth do
+  not enter it, so moving the service does not change the hash; `search.timeout_ms` and
+  the other search timeouts do enter it, because a timeout changes a result.
+- `/info` (11.6) returns the hash and those sections in full, secrets removed, so an
+  evaluation run records the configuration it measured, not only its hash.
+
+### 14.7 Health
+
+- `GET /health`: the process is alive. No database call; for the platform's liveness
+  probe.
+- `GET /ready`: the database answers and the migrations are current. Model endpoints do
+  not make the service unready; their state is in the body (`ok`, `degraded` with the
+  reason), so the platform keeps routing lexical search to it.
+
+### 14.8 Example files
+
+The repository keeps two example files, the only place reference values appear:
+
+- `.env.example`: the libpq variables, `MODEL_BASE_URL`, `PGR_MODEL_API_KEY` and
+  `PG_RETRIEVE_CONFIG`, with CERN values in comments (CLAUDE.md "Config").
+- `config.example.yaml`: the keys of 14.4 with the CERN choices filled in (gateway
+  endpoint, the embedding model once chosen, physics normaliser), referring to the
+  environment for URLs and secrets.
+
+The skills `probe-model-endpoint` and `check-postgres-target` read the same variable
+names. Today's `.env.example` names (`MODEL_API_KEY`, `EMBED_MODELS`, `CHAT_MODEL`) are
+replaced by these when the configuration is implemented.
+
+### 14.9 Open points
+
+1. **pydantic-settings.** Environment overrides and `_FILE` secrets are what
+   pydantic-settings provides; it is a separate package from Pydantic and needs
+   confirming as a dependency (CLAUDE.md "Keep it small"). The alternative is a small
+   loader of our own. YAML parsing uses PyYAML, already needed for frontmatter.
+2. **Fingerprint of gateway models.** The gateway does not document the revision,
+   pooling or normalisation it serves (`docs/cern-infrastructure.md`). Until it does, the
+   `repository` and `revision` of a gateway model are what the compatibility check
+   matched, recorded by hand.
+3. **Several instances.** Configuration is per instance. Whether two instances sharing a
+   database must have the same `models` and `index` sections, and how that is checked,
+   is open until a deployment runs more than one.
 
 ## Appendix A. Scientific profile and the DELPHI mapping
 
