@@ -1428,7 +1428,7 @@ resolve 8.8 item 8:
 
 | Parameter | Meaning |
 |---|---|
-| `fields` | profile or metadata field names to return with each hit (`license`, `source`, `year`); only declared fields or `source` are accepted. Default none |
+| `fields` | profile or metadata field names to return with each hit (`rights`, `source`, `year`); only declared fields or `source` are accepted. Default none |
 | `text` | `snippet` (default) or `full`: the whole chunk text in the hit |
 
 Each hit carries the fields of 4.6 and 4.4, the score components (`bm25`, `vector`,

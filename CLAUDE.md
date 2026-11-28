@@ -274,8 +274,8 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
 - **Ingest source.** For DELPHI it is the EOS tree described in `docs/corpus.md`
   (Markdown with frontmatter, plus a card JSON per document). Decide how the ingest CLI
   on PaaS reaches it: an EOS mount, a copy, or an upload.
-- **Licence state.** Ask the delphi-knowledge-base repository to write a per-document
-  `license` (`cc-by`, `cc0`, `publisher`, `unknown`) into the frontmatter, looked up from
+- **Rights state.** Ask the delphi-knowledge-base repository to write a per-document
+  `rights` (`cc-by`, `cc0`, `publisher`, `unknown`) into the frontmatter, looked up from
   the INSPIRE record. The service never calls INSPIRE; `pg-retrieve-delphi` passes the
   field through and search returns it with `fields` (`docs/spec.md` 11.3). Check first
   what INSPIRE returns for DELPHI records.

@@ -80,7 +80,7 @@ User asks; the agent searches, browses wiki pages, reads chunks and cites a PDF 
 
 ## S4. A restricted-licence chunk reaches the output guard
 
-- The licence is a profile field declared by `pg-retrieve-delphi`, `unknown` by default
+- The licence of the document is the profile field `rights` declared by `pg-retrieve-delphi`, `unknown` by default
   (the guard treats unknown as restricted).
 - Needs G2 and G3: licence on every hit and the full chunk text.
 - The guard compares the answer with the chunks the agent saw in the same conversation, in

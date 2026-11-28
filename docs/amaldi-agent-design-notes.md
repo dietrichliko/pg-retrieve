@@ -21,7 +21,7 @@ section 8.6). Section 1 says which requirement lands where.
 | `pin(chunk_id)`, context clearing, stubs with exact facts | AMALDI agent loop | not pg-retrieve. It needs only stable chunk ids and a stable way to name a fact's source |
 | `inspire(query)` NL-to-SPIRES tool | AMALDI agent loop | not pg-retrieve, which never looks anything up outside itself (CLAUDE.md "Licensing") |
 | Per-collection descriptions in the system prompt | AMALDI agent loop | covered: a collection has a `description` and `list_collections` returns it (spec 1, 4) |
-| `license: cc-by / cc0 / publisher / unknown` in the sidecar | `pg-retrieve-delphi` profile | a metadata field declared in the DELPHI profile (spec 7), returned with hits and usable as a filter. The core does not interpret it |
+| `rights: cc-by / cc0 / publisher / unknown` in the sidecar | `pg-retrieve-delphi` profile | a metadata field declared in the DELPHI profile (spec 7), returned with hits and usable as a filter. The core does not interpret it |
 | Output guard (n-gram overlap, truncate verbatim runs over about 20 to 25 words) | AMALDI agent loop | **out of scope for the core**, which already excludes licensing enforcement (CLAUDE.md). Needs the licence field on every hit and the chunk text, both of which the core returns |
 | Public Quartz site from GitLab Pages CI | AMALDI repository | outside pg-retrieve |
 | Evaluation (multi-hop DELPHI questions, full context against lag-by-one clearing and pointer re-fetch) | the evaluation repository | not here (CLAUDE.md "Evaluation lives in a separate repo"). The per-request stage switches and `/info` already serve it |
@@ -73,7 +73,7 @@ section 8.6). Section 1 says which requirement lands where.
 
 ### Licensing and copyright
 
-- Sidecar field `license`: `cc-by`, `cc0`, `publisher` or `unknown`.
+- Sidecar field `rights` (the licence of the document, not of the program): `cc-by`, `cc0`, `publisher` or `unknown`.
 - Journal papers: full text only in the private repository and index; RAG use under the
   EU text-and-data-mining exception (section 42h UrhG, DSM Directive Art. 3 for research
   organisations); no public redistribution.
