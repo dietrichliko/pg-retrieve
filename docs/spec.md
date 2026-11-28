@@ -1,11 +1,17 @@
 # pg-retrieve specification
 
-Status: in progress. Sections written so far: collections and access control (1), the
-lexical normaliser (2), indexes (3), MCP server (4), document elements (5, a
-placeholder), lexical backends (6), metadata, aliases and links (7), with the scientific profile
-in appendix A. Still to write: data model for documents and chunks, ingest, search
-pipeline, HTTP API, configuration. Each component gets its section
-here before implementation.
+Status: in progress. This is the core: the hybrid search service, deployable on its own.
+Sections written so far: collections and access control (1), the lexical normaliser (2),
+indexes (3), MCP server (4), figures, tables and equations in the chunker (5), lexical
+backends (6), metadata, profiles and aliases (7), extensions and companion packages (8),
+documents and chunks (9), ingest (10), the HTTP API (11), the chunker (12), the search
+pipeline (13) and configuration (14), with the scientific profile in appendix A.
+Each component gets its section here before implementation.
+
+The wiki layer (typed links with attributes, document elements, embeds, agent editing
+tools) is not part of this repository. It is the separate package pg-retrieve-wiki, which builds
+on the public contract in section 8. Nothing in this document depends on it, so the
+service can be deployed as plain hybrid search.
 
 ## 1. Collections and access control
 
@@ -40,8 +46,8 @@ here before implementation.
 - **Role.** One of `read`, `write`, `admin`, ordered: `admin` implies `write` implies
   `read`.
   - `read`: search, get_chunk, get_document, list the collection.
-  - `write`: ingest, create, update and delete documents, through the HTTP API, the
-    CLI or MCP alike.
+  - `write`: ingest, create, update and delete documents, through the HTTP API and the
+    CLI. MCP is read-only; write tools over MCP come from pg-retrieve-wiki.
   - `admin`: grant and revoke rights, create, fill, switch and delete indexes, delete
     the collection.
 - **Service administrator.** A principal or group named in config (`auth.admins`). Can
@@ -240,12 +246,15 @@ A normaliser is a plugin, loaded through a Python entry point, selected per inde
 
 ```python
 class Normaliser(Protocol):
-    name: str          # "none", "physics", or a third-party name
-    version: str       # changes whenever the output can change (code or lexicon)
+    name: str  # "none", "physics", or a third-party name
+    version: str  # changes whenever the output can change (code or lexicon)
+
     def normalize(self, text: str) -> str: ...
+
 
 class NormaliserFactory(Protocol):
     uses_lexicon: bool
+
     def __call__(self, lexicon: dict | None) -> Normaliser: ...
 ```
 
@@ -496,7 +505,7 @@ interface.
 
 ### 4.1 Purpose and scope
 
-The MCP server lets agents find, read and, where they have the right, write documents.
+The MCP server lets agents find and read documents.
 Finding is `search`. Reading is a first-class use: an agent gets an outline of a document, then reads it section by
 section, and cites what it read. This is the workflow the DELPHI agents already use with
 qmd (wiki page with a table of contents and line ranges, then `get` with a line range).
@@ -506,7 +515,8 @@ bounded.
 The server is a thin layer over the library core, with the same access checks as the
 HTTP API (section 1.5). What an agent may do on a collection follows only from its
 principal's roles, through users and groups, and from its token's ceiling: `read` allows
-the reading tools, `write` adds the document tools of 4.5. There are no special
+the reading tools. The core MCP server is read-only; document writes over MCP are a
+pg-retrieve-wiki tool, which calls the core's write API (8.5). There are no special
 collection kinds. Bulk ingest, index lifecycle and grants stay on the HTTP API and the
 CLI, never on MCP.
 
@@ -520,10 +530,11 @@ CLI, never on MCP.
   `PG_RETRIEVE_URL`. It never opens the database itself.
 
 A token minted with a role ceiling and collection pattern (section 1.3) is the normal
-way to give an agent access: for example read-only on `delphi/*`, expiring. An agent that
-should write gets a token whose ceiling is `write`, ideally on a narrower pattern than
-its read access. This is also the main defence against prompt injection from documents
-the agent reads: an agent can only damage what its token can write.
+way to give an agent access: for example read-only on `delphi/*`, expiring. Where pg-retrieve-wiki
+lets agents write, an agent that should write gets a token whose ceiling is
+`write`, ideally on a narrower pattern than its read access. This is also the main
+defence against prompt injection from documents the agent reads: an agent can only damage
+what its token can write.
 
 ### 4.3 Server instructions
 
@@ -536,8 +547,8 @@ without a project file:
 - Write separate `lex` (keywords, exact terms, symbols) and `vec` (a natural-language
   sentence) queries; use `query` only for a plain question.
 - Cite as `[[<doc_id>]]` with section, lines or pages, exactly as returned.
-- When writing, read the document's `version` first and pass it back; state the sources
-  a written document relies on in its `sources` field.
+
+Enabled packages append their own instructions (section 8).
 
 The text is generic. Per-deployment additions (for DELPHI: the collection descriptions,
 id formats, the preference for journal versions) come from config, so the DELPHI
@@ -547,6 +558,7 @@ specifics never sit in code.
 
 All tools take only collections the principal can read; others behave as nonexistent.
 Every response that contains document text carries the citation fields of 4.6.
+Enabled packages add tools and fields to `outline` (section 8).
 
 **`list_collections`** — the readable collections with description, document count,
 default index, the other indexes and their status, and the filterable metadata fields
@@ -566,6 +578,10 @@ with example values (qmd's `metadata` discovery). No parameters.
 | `mode` | enum | `lex`, `vec`, `hybrid` (default) |
 | `rerank` | bool | default from config |
 | `limit` | int | default 10, max 50 |
+| `max_per_doc` | int | default 3 (13.9) |
+
+The evaluation switches of 13.1 (`expand`, `expand_hits`, `lex_ranker`, `explain`) are
+accepted too; the tool description says to leave them unset.
 
 At least one of `query`, `lex`, `vec` is required. Each hit returns the chunk id, document
 id, title, collection, heading path, line range, page range, a snippet, and the score
@@ -596,6 +612,10 @@ range selector:
 | `section` | `"4.2"` or `["Results", "Systematic errors"]` | a section by number or heading path, with its subsections |
 | `pages` | `{"from": 12, "to": 13}` | the text on those PDF pages (once page markers exist; error otherwise) |
 
+The text is returned as stored. A document id may be given as an alias (7.4). With pg-retrieve-wiki
+enabled, embeds are rendered on read through the `render` hook (8.3); line numbers stay
+those of the stored file.
+
 Without a selector, the whole document is returned if it is below the cap. Every read is
 capped at `mcp.max_chars` (default 12,000). A truncated read ends at a line boundary and
 returns `next` (the selector for the following range), so an agent can continue without
@@ -605,44 +625,7 @@ the range.
 **`get_chunk`** — one chunk by id, with its text, provenance, and the ids of the previous
 and next chunk in the same index, so an agent can read around a search hit.
 
-### 4.5 Document tools
-
-Listed in `tools/list` only when the principal, within its token's ceiling, has `write` on
-at least one collection; otherwise the server is read-only for that session. Each call
-checks `write` on the target collection.
-
-**`put_document`** — create or replace one document.
-
-| Parameter | Type | Meaning |
-|---|---|---|
-| `collection` | string | target collection |
-| `doc_id` | string | optional on create (the server assigns one); required on replace |
-| `markdown` | string | the full document, optionally with YAML frontmatter |
-| `metadata` | object | optional; merged over the frontmatter |
-| `sources` | list | optional ids of documents this one relies on; the server checks they exist and are readable by the caller |
-| `version` | string | required on replace: the version the caller last read; a mismatch fails |
-
-**`patch_section`** — replace one section, by number or heading path, with new Markdown
-including its heading. Same `version` check. Fits page-by-page work on long documents.
-
-**`delete_document`** — remove one document, with the `version` check.
-
-Behaviour:
-
-- Every write produces a new `version` (a content hash), returned to the caller. A stale
-  `version` fails with the current one, so concurrent agents cannot silently overwrite
-  each other.
-- The document is lexically searchable when the call returns, in every index of the
-  collection. Vectors are computed in the background by the server's `openai` embedding
-  backend for each index whose model it can reach (section 1.6, the path without a GPU).
-  An index whose model is only available to the bulk worker marks the document as
-  pending until the worker fills it. `outline` reports per index whether vectors are
-  complete.
-- Size and rate limits apply per token (`mcp.max_write_chars`, `mcp.writes_per_minute`),
-  to keep gateway load bounded.
-- Every write is in the audit log (section 1.8).
-
-### 4.6 Resources
+### 4.5 Resources
 
 Each readable document is also an MCP resource, for clients that attach documents rather
 than call tools:
@@ -654,23 +637,23 @@ than call tools:
 - `resources/list` is paginated and limited to readable collections. Subscriptions are
   not supported; the corpus changes by ingest, not live.
 
-### 4.7 Citation and provenance fields
+### 4.6 Citation and provenance fields
 
 Every piece of returned text carries `collection`, `doc_id`, `title`, `version`, `lines`
 (first and last line number), `pages` (first and last page, or `null` when unknown, never
 guessed), `heading_path`, and, for chunks, `chunk_id` and `index`. `outline` also returns
 the provenance of the document: how it arrived (ingest or API write), created and updated
-by which principal and token label, when, and its declared `sources`. Search hits carry
+by which principal and token label, when, and, for documents written through
+pg-retrieve-wiki, their declared `sources`. Search hits carry
 the same provenance in short form, so a reader can tell a written note from an ingested
 paper without the service knowing which is which. Line numbers count lines of the
 stored Markdown file including its frontmatter, as qmd's `get` does, so line citations
 already in the DELPHI wiki remain valid.
 
-### 4.8 Limits and errors
+### 4.7 Limits and errors
 
-- Per-call caps: `limit` on search and listing, `max_chars` on reads, `max_write_chars`
-  on writes. Rate limiting per principal is configurable, off by default for reads and on
-  for writes.
+- Per-call caps: `limit` on search and listing, `max_chars` on reads. Rate limiting per
+  principal is configurable, off by default for reads.
 - A document or collection the principal cannot read returns the same error as one that
   does not exist.
 - A named index that is not `ready`, a `pages` selector without page data, or a section
@@ -679,83 +662,60 @@ already in the DELPHI wiki remain valid.
 - Expansion or rerank failures do not fail the call; the response says the stage was
   skipped, as in section 5 of the retrieval design.
 
-### 4.9 Decisions taken
+### 4.8 Decisions taken
 
-- MCP reads and writes single documents; roles from users and groups, capped by the
-  token, decide which (decided 2026-11-17, replacing an earlier read-only draft). There
-  are no collection kinds such as source or derived: the service stays generic, and a
-  deployment expresses such distinctions through collections and grants.
+- The core MCP server is read-only; the MCP write tools belong to pg-retrieve-wiki, over the
+  core's single-document write API (8.5) (decided 2026-11-27; on 2026-11-25 they were
+  moved out of the core into an in-repo extension, and decided 2026-11-17 before that). There are no collection kinds such as source or derived: the service stays
+  generic, and a deployment expresses such distinctions through collections and grants.
 - Bulk ingest, index lifecycle and grants are not exposed over MCP.
-- Writes use optimistic concurrency with a version hash.
 - Reading is bounded by a character cap with an explicit `next` selector, rather than
   trusting agents to request sensible ranges.
 - Line numbers include the frontmatter, for compatibility with qmd and the DELPHI wiki.
 - The stdio server is a client of the HTTP service, so there is one place that holds
   database credentials.
 
-## 5. Document elements (placeholder)
+## 5. Figures, tables and equations in the chunker
 
 ### 5.1 Purpose
 
-Figures, tables and equations need their own place in the data model now, so that
-captions, generated descriptions and images can be added later without a schema change.
-Making them useful for search is future work. This section only fixes where they live
-and what the chunker does with them by default.
+Figures, tables and equations make up a large part of the converted text, and how the
+chunker treats them affects retrieval. This section fixes the default treatment. Making
+them addressable or embeddable is not part of the core; pg-retrieve-wiki adds element
+records for them.
 
 Measured on the DELPHI corpus (2026-11-18):
 
-| Element | Count | Share of text | Notes |
+| Part | Count | Share of text | Notes |
 |---|---|---|---|
 | figures | 52,737 image references in 3,191 documents | none (links only) | captions are text next to the image; Docling JSON links caption and page |
 | tables | 47,292 | 18.6% | median 210 characters, 1% above 10 k; 60% mostly numeric; about 10% have only empty cells; only 30% have a "Table N" caption nearby; scanned tables are often garbled |
 | display equations | 67,824 | 3.3% | one `$$...$$` line each, often with an equation number |
 | inline math | 704,000 spans | in prose | part of the sentences around them |
 
-### 5.2 Element records
+### 5.2 Chunker defaults
 
-At ingest each document gets zero or more element records:
-
-```
-elements(id, doc_id, kind {figure, table, equation}, number, caption,
-         lines, pages, asset_ref, quality, created_at)
-element_descriptions(element_id, text, model, created_at, created_by)
-```
-
-- `number` is the printed label (`Figure 3`, `Table 2`, `(12)`) when one is found.
-- `lines` and `pages` locate the element in the stored Markdown and the PDF.
-- `asset_ref` points to an image in the configured blob store (figures only); images are
-  served through pg-retrieve so collection rights apply.
-- `quality` is a flag from simple checks (for tables: share of empty cells, garbled
-  numbers) so that broken elements can be left out of the index.
-- Descriptions are optional, may come from several models, and are always marked as
-  generated. They arrive by ingest or by a `write` on the document, never from the search
-  service itself.
-
-The Markdown keeps the elements in place, so reading a document is unchanged.
-
-### 5.3 What the chunker does with them
-
-How each kind is indexed is a chunker option, so it is part of the index (section 3) and
-an evaluation can compare variants. Defaults:
+How each part is indexed is a chunker option, so it is part of the index (section 3) and
+an evaluation can compare variants. The exact rules and thresholds are in 12.7. Defaults:
 
 - **Figures:** the image link is removed from the chunk text; the caption stays in the
   surrounding text chunk.
 - **Tables:** a table goes into its own chunk with its caption and header row, and is
-  split by rows with the header repeated when it exceeds the chunk size. Tables flagged as
-  broken are not indexed. Small tables stay in the text chunk.
-- **Equations:** stay inline in the text chunk. Their symbols reach the lexical leg through
-  the normaliser (section 2); the vector leg sees them as part of the prose.
+  split by rows with the header repeated when it exceeds the chunk size. Small tables
+  stay in the text chunk. A quality check (share of empty cells, garbled numbers) flags
+  broken tables, which are not indexed.
+- **Equations:** stay inline in the text chunk. Their symbols reach the lexical leg
+  through the normaliser (section 2); the vector leg sees them as part of the prose.
 
-Element chunks carry `kind` so search can include or exclude them; descriptions, once they
-exist, become additional text of the element chunk.
+Table chunks carry `part: table` so search can include or exclude them. The Markdown
+keeps every part in place, so reading a document is unchanged.
 
-### 5.4 Later
+### 5.3 Decisions taken
 
-- Generated descriptions for figures, tables and equations, piloted on a sample first.
-- MCP: `outline` lists elements; a `get_element` tool returns caption, descriptions, page
-  and, for figures, the image as MCP image content.
-- Structured table data (rows and columns) for result tables. The per-document cards
-  upstream already extract measurements; whether pg-retrieve exposes them is open.
+- Figure, table and equation handling is a chunker option per index, so it can be
+  evaluated.
+- Element records, keys and embeds for these parts belong to pg-retrieve-wiki
+  (decided 2026-11-27).
 
 ## 6. Lexical backends
 
@@ -832,7 +792,7 @@ approximate by design: BM25 is insensitive to small drift in `df`, `N` and `avgd
 5. Order by score, return the top `n` for fusion.
 
 Phrases and exclusions in the lexical query are constraints on the candidate set, not
-part of the score; their syntax belongs to the search pipeline section.
+part of the score; their syntax is in 13.3.
 
 Known limits of the tsvector representation: at most 256 positions per lexeme, positions
 capped at 16383, and 1 MB per tsvector. With chunks of about 900 tokens none of these is
@@ -868,50 +828,35 @@ planned: at this corpus size it is tens of millions of rows for little gain over
 - The DBOD ticket for `pg_textsearch` is held until the comparison in 6.6 has numbers
   (decided 2026-11-19).
 
-## 7. Metadata, aliases and links
+## 7. Metadata, profiles and aliases
 
 ### 7.1 Purpose and boundary
 
 pg-retrieve must stay as generic as qmd: collections of Markdown documents, with nothing
-in the schema that only one domain needs. Documents in every domain still carry
-metadata, have other names (a DOI, a report number, a note's slug), and link to each
-other (wikilinks in notes, references in papers). This section models exactly those
-three generic things:
+in the schema that only one domain needs. Documents in every domain still carry metadata
+and have other names (a DOI, a report number, a note's slug). The core models exactly
+these two things:
 
 - **Metadata**: the document's frontmatter, with filterable fields declared by a profile.
-- **Aliases**: other names of a document, `scheme:value`.
-- **Links**: edges from a document to another document or to an alias, of a named kind,
-  either extracted from the Markdown or supplied with the document.
+- **Aliases**: other names of a document, `scheme:value`, usable wherever a document id
+  is accepted.
 
 Everything domain-specific (which frontmatter fields matter, which alias schemes exist
-and how they are normalised, which link kinds exist) is data in a **profile** (7.2), as
-the physics vocabulary is data in a lexicon (2.6). Appendix A is the scientific profile
-used for DELPHI.
+and how they are normalised) is data in a **profile** (7.2), as the physics vocabulary is
+data in a lexicon (2.6). Appendix A is the scientific profile used for DELPHI. Links
+between documents, document elements and embeds are in pg-retrieve-wiki.
 
-Interpretation built on top (person identities and affiliations, concepts, measurements
-as records, which analysis supersedes which, links an LLM infers) belongs to a future
-knowledge layer such as the wiki, not to this service.
-
-One service holds many collections with different audiences (section 1). A link can
-therefore point to a document the reader can read, to one the service holds but hides
-from that reader, or to something outside the service. What is stored about a link is
-the same for everyone; what a reader sees is computed per reader (7.7).
-
-A corpus without metadata, aliases or links leaves the tables empty and loses nothing
-else. At the scale of the reference corpus (about 3,300 documents, an estimated 100,000
-references) PostgreSQL answers filter, backlink and citation-chain queries in
-milliseconds; a graph database would add a second store with its own access control for
-no gain.
+A corpus without metadata or aliases leaves the tables empty and loses nothing else.
 
 ### 7.2 Profiles
 
-A profile is a JSON object with three parts:
+A profile is a JSON object:
 
 ```
 {
-  "fields":  { "<name>": {"type": "...", "from": "<path>"} , ... },     // 7.3
-  "aliases": { "<scheme>": {"from": "<path>", "normalise": [...]}, ... },// 7.4
-  "link_kinds": ["cites", "erratum_of", ...]                             // 7.5
+  "fields":    { "<name>": {"type": "...", "from": "<path>"}, ... },      // 7.3
+  "aliases":   { "<scheme>": {"from": "<path>", "normalise": [...]}, ... },// 7.4
+  "wiki":      { ... }   // optional, read only by pg-retrieve-wiki
 }
 ```
 
@@ -920,18 +865,21 @@ A profile is a JSON object with three parts:
   the same endpoints under `/profiles` and `/collections/{c}/profiles`. Regex
   normalisation steps are accepted only in service profiles.
 - Built-in service profiles: `generic` (fields `title`, `tags`, `date`; no alias
-  schemes; link kind `links_to` only) and `scientific` (appendix A).
-- A collection names one profile version (`profile`, default `generic@latest`,
-  resolved when the collection is created). Changing it needs `admin`.
-- Metadata, aliases and links belong to documents, not to indexes, so a profile change
-  needs no new index. The server re-derives filter values and aliases from the stored
-  frontmatter in the background and re-resolves links (7.5); the collection reports
-  progress, and filters use the old values until it completes.
+  schemes) and `scientific` (appendix A).
+- Parts the core does not know, such as `wiki`, are stored with the profile and
+  ignored by the core. They are validated by the package that owns them when it is
+  enabled.
+- A collection names one profile version (`profile`, default `generic@latest`, resolved
+  when the collection is created). Changing it needs `admin`.
+- Metadata and aliases belong to documents, not to indexes, so a profile change needs no
+  new index. The server re-derives filter values and aliases from the stored frontmatter
+  in the background; the collection reports progress, and filters use the old values
+  until it completes.
 
 ### 7.3 Metadata and filters
 
-- A document's metadata is its frontmatter plus any `metadata` object in the ingest or
-  write payload, stored as JSON with the document. The raw frontmatter is always kept.
+- A document's metadata is its frontmatter plus any `metadata` object in the ingest
+  payload, stored as JSON with the document. The raw frontmatter is always kept.
 - The profile declares the filterable fields. `from` is a path into the metadata
   (`year`, `card.topics`), defaulting to the field name. Types:
 
@@ -950,152 +898,1519 @@ A profile is a JSON object with three parts:
   values (section 4.4).
 - Storage: one `metadata jsonb` column with a GIN index, plus the derived filter values.
   At this corpus size filters on documents are cheap; per-field indexes are not needed.
+- Filters restrict both legs before ranking; the vector leg uses the iterative HNSW scan
+  when a filter is active.
 
 ### 7.4 Aliases
 
-- A document has its id plus any number of aliases `scheme:value` derived by the profile
-  from the metadata (`"doi": {"from": "doi", "normalise": ["lower"]}`) or supplied in the
-  payload.
-- Normalisation steps are a fixed list: `lower`, `upper`, `trim`, `collapse_space`,
-  `strip_prefix:<text>`, and in service profiles `replace:<regex>:<replacement>`.
-  The same steps are applied to a link's target identifier before matching.
-- Aliases are unique per scheme within a collection, not across collections: the same
-  DOI may be held by a public paper and an internal draft in two collections. Two
-  documents of one collection with the same alias are an ingest error.
-- Aliases are addressable: `get_document`, `outline` and wikilinks accept
-  `scheme:value` wherever a document id is accepted.
-
-### 7.5 Links
-
 ```
 document_aliases(doc_id, scheme, value)  UNIQUE (collection_id, scheme, value)
-links(id, doc_id, kind, position, lines, pages,
-      target_ref,                         -- doc id or scheme:value as written/cited
-      text NULL,                          -- link label or reference text
-      origin, created_at)                 -- origin: extracted | payload
-link_targets(link_id, target_doc_id, target_section NULL, matched_by)
 ```
 
-- **Two origins, one table.** `extracted` links come from the Markdown (7.6) and have kind
-  `links_to`. `payload` links arrive with the document, for example the reference list
-  of a paper, extracted upstream, with a kind from the collection's profile; an unknown
-  kind is an ingest error. Payload links are never checked or rejected: they are facts
-  about a source document, including its mistakes.
-- **Targets.** `link_targets` holds every document of the service the target reference
-  matches, by id or by alias, in any collection. One reference can match several
-  documents. `matched_by` records how. There is no stored status: whether a link is
-  resolved depends on the reader (7.7).
-- **Maintenance.** After each ingest, write or delete, and after a profile change, the
-  server updates `link_targets` for links whose reference matches the added, changed or
-  removed document or aliases, in every collection, so a reference to a document
-  ingested later resolves without re-posting.
-- Every link keeps its position with line and page provenance, like chunks, and is
-  replaced with its document on re-ingest or rewrite.
-- pg-retrieve never looks anything up outside itself: the only outbound destination is
-  the configured model endpoint. Resolution against external catalogues happens upstream
-  of the ingest.
+- A document has its id plus any number of aliases `scheme:value` derived by the profile
+  from the metadata (`"doi": {"from": "doi", "normalise": ["lower"]}`) or supplied in the
+  ingest payload.
+- Normalisation steps are a fixed list: `lower`, `upper`, `trim`, `collapse_space`,
+  `strip_prefix:<text>`, and in service profiles `replace:<regex>:<replacement>`. The
+  same steps are applied to an alias given in a request before matching.
+- Aliases are unique per scheme within a collection, not across collections: the same
+  DOI may be held by a public paper and an internal draft in two collections. Two
+  documents of one collection with the same alias are an ingest error. A lookup that
+  matches documents in several readable collections returns the candidates instead of
+  choosing one.
+- Aliases are addressable: `get_document`, `outline` and the document resources accept
+  `scheme:value` wherever a document id is accepted.
+- Aliases are visible only through readable documents.
 
-### 7.6 Page links: extraction and checking
-
-The server extracts `links_to` edges from the Markdown of every document it stores, on
-ingest and on every write (section 4.5):
-
-| Form | Example |
-|---|---|
-| wikilink | `[[delphi-1995-012-phys-487]]`, `[[delphi-1995-012-phys-487|label]]` |
-| wikilink to a section | `[[delphi-1995-012-phys-487#4.2]]`, `[[...#Systematic errors]]` |
-| wikilink by alias | `[[doi:10.1016/0370-2693(95)01234-5]]`, `[[report:DELPHI-95-12]]` |
-| wikilink to another collection | `[[delphi/notes/delphi-1995-012-phys-487]]` |
-| resource URI | `[label](pg-retrieve://delphi/notes/delphi-1995-012-phys-487)` |
-
-- A bare id or alias resolves in the page's own collection first, then in collections
-  sharing its prefix (`delphi/*`), then anywhere. Links point to ids or aliases, which do
-  not change; titles are only labels, so editing a title breaks nothing.
-- A section target is checked against the target's outline (number or heading path).
-- Links inside code blocks and inline code are ignored. Ordinary web URLs are not edges.
-- **Checking** is a per-collection setting, `links.unresolved`:
-  - `flag` (default): the write succeeds, the link is stored without targets, and the
-    response lists it as unresolved.
-  - `reject`: a write with an unresolved `links_to` edge fails with the list of broken
-    links. Nothing is stored. No broken link can enter the collection, which replaces a
-    lint pass.
-  Checking uses the writer's own rights: a link whose only targets the writer cannot read
-  counts as unresolved for them.
-- **Narrowing links.** When a writer links to a document whose collection is readable by
-  fewer principals than the page's own collection, the write succeeds and the response
-  warns that some readers of the page will see only the reference. The comparison is made
-  on grants, so it is approximate when group membership comes from an external provider.
-- **Deleting a linked document.** `delete_document` reports the incoming `links_to` edges
-  from documents the deleting principal can read. In a `reject` collection it refuses
-  while any exist unless `force` is given; forced or not, those links lose the target.
-- Changing `links.unresolved` to `reject` does not touch existing pages; the response
-  lists the collection's unresolved links. The change needs `admin`.
-
-### 7.7 Access and what a reader sees
-
-The status of a link is computed for each reader from the stored targets:
-
-| Stored situation | Reader sees |
-|---|---|
-| at least one target in a collection the reader can read | `resolved`: the preferred readable target's id, title and section |
-| targets exist, none readable by this reader | `external`: the reference as written and the text |
-| no target in the service, reference is an alias | `external`: the reference as written and the text |
-| no target, reference is not an alias (a bare id or free text) | `unresolved` |
-
-- A hidden target and a document the service does not hold look exactly alike, in the
-  status and the fields, and are answered by the same query, so readers cannot probe
-  which hidden documents exist. The reference itself is not secret: it is written in the
-  linking document, which the reader can read.
-- Among several readable targets the preferred one is in the linking document's own
-  collection, then in a collection sharing its prefix, then the most recent. The others
-  are listed as `also`.
-- Incoming links, counts in `outline`, and any later ranking use only links whose
-  linking document the reader can read.
-- Metadata and aliases are visible only through readable documents; filters return only
-  readable documents.
-- External references can carry a URL for clients, from per-scheme templates in the
-  profile or config (`doi: https://doi.org/{value}`). The server builds the string and
-  never fetches it.
-
-### 7.8 Search and MCP
+### 7.5 Search and MCP
 
 - **Filters** in `search` and `list_documents` are the profile's declared fields (7.3),
   including list-length filters, plus `alias` (`scheme:value`).
-- **`outline`** includes the metadata (long lists truncated with their length), the
-  aliases, the number of outgoing links per kind and of readable incoming links.
-- **Tools:**
+- **`outline`** includes the metadata (long lists truncated with their length) and the
+  aliases.
+- The HTTP API accepts the same filters and alias lookups.
 
-| Tool | Parameters | Returns |
+### 7.6 Decisions taken
+
+- The core models only metadata and aliases; everything domain-specific is a profile,
+  managed like lexicons (decided 2026-11-19, replacing a draft with persons, identifiers
+  and references as tables).
+- Person identities across documents are not modelled; authors are a filterable metadata
+  field.
+- Aliases stay in the core for lookup and filtering; resolving links between documents
+  is pg-retrieve-wiki's job (decided 2026-11-27).
+- The profile has a core part (`fields`, `aliases`) and optional parts owned by external
+  packages, such as `wiki`, that only they read (decided 2026-11-27).
+
+## 8. Extensions and external packages
+
+### 8.1 Purpose
+
+The core is a hybrid search service: it ingests, indexes, searches and reads documents.
+Anything beyond that, starting with the wiki layer, lives in a separate package with its
+own repository, release cycle, schema and tests, so that a deployment that only needs
+search carries none of its tables, tools or costs, and the wiki layer can change
+without touching the core.
+
+### 8.2 Principles
+
+- **The core never imports an external package.** A package depends on the core's public
+  contract (8.5) only.
+- **One database, one schema per package.** The core owns its schema. A package creates
+  and migrates only its own (`wiki.*` for pg-retrieve-wiki) and never alters core tables. It
+  reads core data through the library API or HTTP/MCP, not by joining across schemas. A
+  small read-only public view is the one accepted exception, agreed per case.
+- **Two ways to run a package.** As a separate client of the HTTP API and MCP (needs no
+  hooks, but cannot change what search or `get_document` return), or in the service
+  process, registered through the Python entry point group `pg_retrieve.extensions` and
+  enabled by name in config (`extensions: [wiki]`, default empty). Only the in-process
+  form uses the hook points below.
+- Each package owns a named part of the profile (7.2) and validates it.
+- `/info` lists the enabled packages with their versions, and the config hash covers
+  their settings, so an evaluation run records them.
+- The core test suite runs with no package enabled.
+
+### 8.3 Hook points
+
+For in-process packages.
+
+| Hook | Called | Used by pg-retrieve-wiki for |
 |---|---|---|
-| `get_links` | `doc_id`, `kind` (optional, list), `status` (optional), `limit`, `cursor` | the document's outgoing links in order: kind, text, lines and pages, the status for this reader (7.7), the preferred readable target and `also`, or the reference with its URL |
-| `linked_from` | `doc_id`, `kind` (optional, list), `limit`, `cursor` | readable documents with links to it (citing papers, wiki pages), each with the kind and the linking lines and pages |
+| `after_store(doc, batch)` | after a document is stored, in the same transaction | link extraction, element validation, target re-resolution |
+| `after_delete(doc)` | after a document is deleted, in the same transaction | dropping elements, re-resolving incoming links |
+| `validate(batch)` | before a batch is stored; may reject it with a list of problems | payload elements and links |
+| `outline_fields(doc, reader)` | when `outline` is built | elements and link counts |
+| `render(doc, text, reader, options)` | when `get_document` or a resource returns text | embeds; must keep line numbers |
+| `chunk_context(doc)` | when chunks are built | plain metadata such as page title or parent topic, stored with the chunk |
+| `expand_hits(hits, reader)` | after fusion, before rerank, only when a request asks for it | graph expansion along links |
+| `routes()`, `mcp_tools()`, `instructions()` | at startup | its HTTP routes, MCP tools and server instructions |
+| `profile_changed(collection)` | after a profile change, in the background | re-validation and re-resolution |
 
-  The write tools (4.5) return the extracted links, the unresolved ones and any
-  narrowing warnings. The server instructions add: follow links with `get_links` and
-  `linked_from` rather than searching for titles; treat external references as leads
-  outside the corpus; in a `reject` collection, fix or remove broken links instead of
-  retrying the write.
-- The HTTP API exposes the same under `/documents/{id}/links` and
-  `/documents/{id}/linked-from`.
-- Ranking does not use links. Boosting by incoming link count is a possible later option
-  for the evaluation, not part of this section.
+Every hook that returns data receives the reader and must apply the core's access rules
+(1.5): it may only return data from documents the reader can read. A failing hook in a
+read path does not fail the read; the response says the package was skipped.
 
-### 7.9 Decisions taken
+### 8.4 What the core does not provide
 
-- The core models only metadata, aliases and links; everything domain-specific is a
-  profile, managed like lexicons (decided 2026-11-19, replacing a draft with persons,
-  identifiers and references as tables).
-- Person identities and affiliations are not modelled; authors are a filterable
-  metadata field. Disambiguation belongs to the knowledge layer.
-- Markdown stays the source of truth for pages; page links are derived on every write
-  and checked there per collection, instead of by a lint pass. Whether the wiki itself
-  lives in git or in a writable collection is the wiki's decision.
-- What is stored about a link is the same for everyone; its status is computed per
-  reader, and a hidden target is indistinguishable from one the service does not hold.
-- One service instance; other catalogues and services are external references with
-  optional URL templates. No graph database at this scale.
+Typed links, document elements, embeds, backlinks, staleness, person or entity tables and
+rendering of relations. The core stores `doc_id`s, text, metadata and provenance; what
+documents mean to each other is the package's business.
+
+### 8.5 Contract for external packages
+
+What pg-retrieve-wiki and similar packages may rely on:
+
+- **Stable `doc_id`** per document, surviving re-ingest (3).
+- **`version`** of a document: a content hash, returned by every read and write.
+- **Span addressing** independent of chunking: lines, sections and pages (4), never chunk
+  ids. Chunks are an index, and there may be several sets of them per document.
+- **Read by id** with the reader's access applied (library, HTTP, MCP).
+- **Single-document write and delete** in collections where the caller has `write`: the
+  library and HTTP API replace a document with a `version` check (a stale version fails
+  and returns the current one) and record provenance (1, 4.6). This is the same ingest
+  path as bulk ingest, one document at a time.
+- **Arbitrary metadata** per document, indexed according to the collection's profile.
+- Section 8.3 hooks, for in-process packages.
+
+Not yet specified, and needed before pg-retrieve-wiki can be built (8.8).
+
+### 8.6 Companion packages and deployment packages
+
+Besides pg-retrieve-wiki (8.1 to 8.5), two more kinds of package build on the core:
+
+- **`pg-retrieve-chat`** (planned): a general chat frontend and agent loop. It handles
+  sign-in through an OIDC proxy, conversation storage, a streaming UI with Markdown,
+  LaTeX, visible tool calls and clickable citations, the agent loop, deterministic
+  context clearing with stubs and pinning, and an output guard that limits verbatim
+  quotation of restricted sources by the licence metadata of each hit. It reaches the
+  service as an ordinary MCP and HTTP client, and everything corpus-specific (collection
+  descriptions, system prompt, licence policy, branding) is configuration supplied by a
+  deployment package. It never needs the in-process hooks.
+- **Source packages**: generic ingestion chains for one kind of source, configured by a
+  deployment package (8.6.1).
+- **Deployment packages**, below.
+
+pg-retrieve stays general. Everything specific to one corpus or institution lives in a
+**deployment package**, a separate repository that depends on pg-retrieve and holds no
+core code:
+
+| Package | For | Status |
+|---|---|---|
+| `pg-retrieve-delphi` (AMALDI) | the DELPHI Knowledge Base | scaffolded; the reference deployment |
+| `pg-retrieve-mbi` | the institute information system: papers, the institute website, internal sites | scaffolded (papers) |
+
+AMALDI is the name of the DELPHI deployment as a whole: `pg-retrieve-delphi` configuring
+pg-retrieve, pg-retrieve-wiki and pg-retrieve-chat.
+
+A deployment package contains:
+
+- **Configuration**: example env file, endpoints, model names, collections and grants,
+  extension list (for example pg-retrieve-wiki). CERN or institute values are defaults here, never
+  in the core.
+- **Profiles and lexicons** (7.2, 2.6): the metadata fields, aliases and normaliser
+  vocabulary of its corpus. The scientific profile and its DELPHI mapping (appendix A)
+  are the first of these and move to `pg-retrieve-delphi`.
+- **Its own ingestion chain**: reads the source (for DELPHI the EOS Markdown tree, cards
+  and Docling JSON; for MBI whatever the information system provides), maps it to
+  documents, metadata and, where it has them, page provenance, and posts them through the
+  core's ingest API or CLI. The chain is an API client: it needs `write` on the target
+  collection, and only the service holds database credentials. The core knows nothing of
+  the source formats.
+- Optionally, container build files that layer these on the core image, and deployment
+  documentation for its platform.
+
+Rules: a package may depend on the core's public contract (8.5) only; the core never
+names a package; two packages can share one service instance (separate collections,
+profiles and grants) or run as separate instances. Evaluation stays in its own
+repository (CLAUDE.md).
+
+#### 8.6.1 Source packages
+
+A source package is an ingestion chain for one kind of source that is the same for every
+corpus. It holds code and no corpus: a deployment package supplies its configuration
+(sites, queries, collections, schedules, secrets) and runs its jobs (10.8). Like every
+ingestion chain it is an API client with `write` on its collections.
+
+| Package | Source | Status |
+|---|---|---|
+| `pg-retrieve-web` | websites, public or behind a sign-in | planned |
+| `pg-retrieve-inspire` | papers selected by an INSPIRE-HEP query or identifier list, with metadata refresh and arXiv versions | proposed; the MBI chain is its first draft |
+
+**`pg-retrieve-web`.** Turns the pages of configured sites into documents and keeps them
+current.
+
+- **Configuration per site**: start URLs or a sitemap, include and exclude URL patterns,
+  the target collection, the default `rights`, an optional sign-in (below), a request
+  rate and a user agent naming the deployment.
+- **Fetching** is the package's own: it reads the sitemap and fetches only pages whose
+  `lastmod` changed, and otherwise uses conditional requests (`ETag`,
+  `If-Modified-Since`), so a daily run transfers little. It honours `robots.txt`.
+- **Extraction** of the main content to Markdown uses a library without a browser
+  (candidate: Trafilatura), given the fetched HTML. Pages that need JavaScript to render
+  are out of scope until a site needs them.
+- **Documents**: one per page. `doc_id` is derived from the canonical URL (scheme and
+  host dropped, path normalised); the frontmatter carries the URL, title, language, page
+  date and fetch time; `source` holds the URL, so a client links to the live page as the
+  original. Pages are reported without page numbers.
+- **Sign-in**: a site may need credentials, given to the job as a secret (a session
+  cookie, a header, or a service account for the site's API). Protected pages go to a
+  separate collection whose read grants match who may see them on the site (1); they are
+  never written to a public collection. For platforms with an API (wikis, document
+  management), reading the API is preferred to scraping their pages.
+- **Access by agreement only.** The package never works around bot protection (a
+  challenge page, a block of unknown clients). A site behind one is crawled only after
+  the site owner allows it, by an allowlisted address or a secret header, or provides an
+  export instead.
+- **Removal**: a page answering 404 or 410 is deleted from the collection; a page that
+  failed for any other reason is kept. A run that could not read the sitemap prunes
+  nothing (10.8).
+- **Outbound**: the job sends requests only to the configured sites; page text goes only
+  to the service.
+
+### 8.7 Decisions taken
+
+- The wiki layer is not part of this repository: it is the separate package pg-retrieve-wiki
+  (decided 2026-11-27, replacing the in-repo knowledge extension of 2026-11-25), so that
+  the core can be deployed as plain hybrid search.
+- Typed links with attributes, elements and embeds are stored in pg-retrieve-wiki's schema, not in
+  core tables. Access is checked per reader by pg-retrieve-wiki through the core's access rules.
+- The chat frontend and agent loop are a general package, `pg-retrieve-chat`, configured
+  by deployment packages; they are not part of the core and not DELPHI-specific (decided
+  2026-11-27). The packages are named `pg-retrieve-<role>`.
+- Corpus-specific configuration, profiles, lexicons and ingestion chains live in
+  deployment packages (`pg-retrieve-delphi`, `pg-retrieve-mbi`), not in the core (decided
+  2026-11-27).
+- Ingestion of a kind of source that recurs across corpora (websites, INSPIRE-HEP) is a
+  generic source package configured by deployment packages, not code in each deployment
+  package (decided 2026-11-28). The web source never bypasses bot protection.
+- The packages send document text only to the configured model endpoint, like the core
+  (CLAUDE.md "Licensing"); this includes the chat package's language model.
+- The core's write API is single-document put and delete with a version check; MCP write
+  tools are pg-retrieve-wiki's. pg-retrieve-wiki does not use this API (8.9); it
+  serves the plain-search user of review S1 and other clients.
+- Graph expansion and chunk context are hook points in the search pipeline, so that
+  pg-retrieve-wiki can improve retrieval without the core knowing about links.
+
+### 8.8 Open points in the contract
+
+Found in the review of 2026-11-27. Each needs a decision and a place in the spec.
+
+1. **Whole-document write is not specified.** 8.5 promises single-document put and delete
+   with a `version` check, but 1.6 only defines the chunk-batch endpoint, where the
+   client chunks and may embed. A put that takes Markdown, chunks and embeds on the
+   server, and returns the new `version`, belongs in the ingest section, still to write.
+2. **Visibility API for packages.** Link status is computed per reader and a hidden target
+   must look like a missing one (knowledge 7). A package needs a call that takes a reader
+   and document ids, and returns which are readable, across collections, without
+   revealing the others.
+3. **Alias and id resolution.** Resolving a reference needs a core call from alias or id
+   (7.4) to documents, across collections, filtered by 2.
+4. **Change feed.** A package running as a separate client has no `after_store` hook.
+   It needs a way to learn that documents changed or were deleted: a poll on
+   `updated_at` and `version`, or a webhook.
+5. **`chunk_context` and the index fingerprint.** If a hook adds page titles to chunks,
+   does the text change the embeddings? Then the hook's output is part of the index
+   definition (3.2) and its version part of the fingerprint, or the context is
+   metadata only and never embedded. Decide which; the second is simpler.
+6. **`expand_hits` and evaluation.** It needs a per-request switch and its own score
+   component, like the other stages, so the evaluation can compare with and without it.
+7. **Page provenance** for citations stays open until page markers or the Docling JSON
+   fallback are decided (CLAUDE.md "Page markers").
+8. **Hit metadata and full text** (review G2, G3): `search` and `get_chunk` should return
+   named profile fields (licence, source URL) and optionally the full chunk text.
+9. **Superseded chunks** (G4): a chunk id that no longer exists must return a
+   "superseded" error with the current document `version`.
+10. **Deletions** (G8): a mirror mode that deletes documents absent from the manifest.
+11. ~~Two writers (G9)~~ **Decided 2026-11-28:** for a wiki kept in Git, Git is the only
+    writer to the index; see 8.9.
+12. **Per-collection query expansion and instructions** (G12), and several group providers
+    at once (G13).
+13. **Identity of the chat server** (G6): token exchange for acting as a user.
+
+The scenario walk-through behind items 8 to 13 is in `docs/design-review-2026-11-27.md`.
+
+Resolved on 2026-11-28 by sections 9 to 11 and 13: items 1 (10.2), 2 and 3 (11.5), 4
+(10.6), 6 (13.7), 8 (11.3), 9 (11.4) and 10 (10.5). Still open: 5, 7, 12 and 13.
+
+### 8.9 The wiki write path (decided 2026-11-28)
+
+Binding for pg-retrieve-wiki; the core only provides what 8.5 lists.
+
+- **Git is the single writer.** A wiki kept in Git (the DELPHI case) reaches the index
+  only through ingest. Agents and users never write its pages to the database. An edit is
+  a proposal: a branch and merge request in GitLab. After the merge, CI ingests the
+  changed pages, so the index, the links and the public site follow Git. Rollback is
+  `git revert` through a merge request.
+- **One write backend**, `git-mr`, with the Git host behind a small interface (GitLab
+  first). Review is a policy per path, not a second backend: a collection may auto-merge
+  every proposal when CI passes and still has Git for history, attribution, revert and
+  audit. There is no database-only write path in pg-retrieve-wiki; one can be added behind
+  the same interface if a deployment without Git ever needs it.
+- **Links are text.** Authors and agents write links in the Markdown, with kind and
+  attributes inline (`[[id#section]]{.kind attr=value}`). Link rows in SQL (`links`,
+  `link_targets`) are derived from that text on every ingest and from payload links of the
+  ingestion chain. They are a rebuildable cache and are never edited. Backlinks are always
+  derived. A symmetric relation is declared as an inverse pair in the profile and written
+  on one side only.
+- **Checking.** A stateless call, `/collections/{c}/check`, takes page texts and reports
+  unresolved targets, ambiguous or empty element selections and attributes that do not
+  fit the kind, without storing anything. `propose_edit` runs it and returns the problems
+  to the agent before the merge request opens. CI runs it on every merge request, on the
+  whole wiki when a page is deleted or renamed, and nightly on `main` (an issue, not a
+  block). Renames use `git mv` plus the old id as an alias (7.4). The check uses a token
+  that reads all collections, so per-reader link status is not linted.
+- **Review in the UI** (pg-retrieve-chat). A proposal is a card with the rendered diff,
+  rationale, CI result and status (from a GitLab webhook or polling). Reviewers have a
+  queue with Approve, Request changes and Comment, calling the GitLab API. A history of
+  merged requests with Revert (itself a merge request).
+- **Identity.** Chat and GitLab both use CERN SSO; the account name from the OIDC claim
+  maps to the GitLab user, verified through the GitLab API. Each user connects GitLab once
+  through OAuth; merge requests, comments and approvals use the user's own token, so
+  GitLab's rules (author cannot approve, `CODEOWNERS`) apply. A bot account may only open
+  proposals as a fallback and never approves. GitLab decides who may approve; reading
+  rights stay with pg-retrieve's groups. Unverified at CERN: OAuth applications on GitLab,
+  webhooks reaching the PaaS, branch creation by a bot (check, then record in
+  `docs/cern-infrastructure.md`).
+- **Tools the agent has**: `propose_edit(path, new_text, rationale)`, the search and read
+  tools, and ready-to-paste anchors from `outline` (`doc#4.2`, `doc#result:key`). Values
+  are quoted with selection links (type and field values), not element ids. The editing
+  skill carries the syntax, the profile's link kinds and attributes, and examples. There
+  are no `wiki_link` or `wiki_unlink` tools in v1.
+- **Review capacity** is the limit. Trust levels: CI-guarded auto-merge for typos and
+  "see also" links by trusted agents; a human for anything that changes a quoted result
+  or a conclusion; batching of small edits. Editors are named in `CODEOWNERS`; whether
+  one may merge their own request is undecided.
+
+## 9. Documents and chunks
+
+### 9.1 Purpose
+
+The data model under the other sections: how a document is stored once per collection,
+how chunks, vectors and lexical data hang off an index (3), and what identifies a
+version. Written 2026-11-28; everything here is "decided here, change if wrong".
+
+### 9.2 Tables
+
+```
+documents(id, collection_id, doc_id, title, text, frontmatter jsonb, metadata jsonb,
+          version, metadata_hash, source jsonb NULL, pages jsonb NULL,
+          n_lines, n_chars, n_pages NULL,
+          origin {ingest,api}, created_by, created_at, updated_by, updated_at,
+          UNIQUE (collection_id, doc_id))
+document_aliases(document_id, scheme, value)             -- 7.4
+document_index_state(document_id, index_id, version, state, error, updated_at,
+                     PRIMARY KEY (document_id, index_id))
+chunks(id, index_id, document_id, doc_version, seq, chunk_id, part, text,
+       heading_path text[], char_start, char_end, line_start, line_end,
+       page_start NULL, page_end NULL, tokens, tsv, lex_len,
+       UNIQUE (index_id, chunk_id))
+chunk_vectors_<index_id>(chunk_row_id PRIMARY KEY, embedding halfvec(<dim>))
+chunk_history(index_id, chunk_id, doc_id, version, line_start, line_end, superseded_at)
+document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
+                 op {put,delete}, at)
+```
+
+- **`text`** is the Markdown file as stored, frontmatter included, with line endings
+  normalised to `\n`. Line numbers count its lines (4.6). It is stored once per
+  collection, not per index.
+- **`version`** is the SHA-256 of `text` in hex. It changes when the text or the
+  frontmatter changes. `metadata_hash` is the SHA-256 of the canonical JSON (sorted keys,
+  no whitespace, UTF-8) of the payload objects `metadata`, `aliases`, `pages` and `source`
+  (absent ones as `null`), so a card update changes it without changing `version`, and a
+  client can compute it without parsing frontmatter. A shared client library provides
+  `content_hash(text)` and `payload_hash(...)`, which normalise line endings and
+  serialise exactly as the server does, so a client's manifest hashes equal the server's.
+- **`frontmatter`** is the parsed YAML header (raw text stays in `text`). A header that
+  does not parse is not an error: `frontmatter` is empty and the response carries a
+  warning.
+- **`metadata`** is `frontmatter` with the ingest payload's `metadata` object merged over
+  it, key by key at the top level; the payload wins. Profile fields and aliases are
+  derived from it (7).
+- **`source`** is an optional object naming where the document came from (for example the
+  PDF location, or the Git path and commit). It is stored and returned, never
+  dereferenced by the service.
+- **`pages`** maps characters to PDF pages: a list of `{"page": 12, "start": 3120}` with
+  `start` a character offset into `text`, ascending, supplied by the client. `NULL` means
+  unknown. The core does not know how a corpus produces it; page markers in the
+  Markdown or a Docling JSON are the ingestion chain's business (CLAUDE.md "Page
+  markers"). A chunk's `page_start` and `page_end` are the pages of its first and last
+  character, or `NULL` when `pages` is `NULL`, never guessed.
+- **`chunks`** of all indexes share one table (6.3). `part` is `text` or `table` (5.2).
+  `doc_version` is the version the chunk was cut from.
+- **Chunk id.** `chunk_id` is derived from `version`, the index's `chunker_version` and
+  `seq` (3.4), as `c` plus the first 20 hex digits of the SHA-256 of
+  `version:chunker_version:seq`. It is unique within an index.
+- **Vectors** live in one table per index, created with the index, because the dimension
+  is a column type: `chunk_vectors_<index_id>` with a `halfvec` or `vector` column
+  (config `index.vector_type`, default `halfvec`) and an HNSW index with cosine distance.
+  The service needs `CREATE` rights in its own schema, not superuser rights.
+- **`chunk_history`** records, for chunks that a new version has replaced, the document,
+  the old version and the lines they covered, kept for `chunks.history_days` (default
+  30). It lets `get_chunk` answer a stale id helpfully (11.4).
+- **`document_changes`** is the change feed (10.6).
+
+### 9.3 Visibility of versions
+
+A document has one current `version`. Each index serves chunks of the version recorded in
+`document_index_state` for that index, so a new version's chunks can be built while the old
+ones still answer (10.3). Searches, `get_chunk` and `outline` read through that state.
+
+## 10. Ingest
+
+### 10.1 Purpose
+
+Ways to get documents in: write a whole document and let the server chunk and embed it
+(10.2), or post pre-chunked, pre-embedded batches from a GPU host (1.6). Both need `write`
+on the collection (`admin` for creating indexes and re-embedding). Both are API calls; no
+client holds database credentials.
+
+### 10.2 Writing a document
+
+`PUT /collections/{c}/documents/{doc_id}` with a JSON body:
+
+```
+{
+  "text": "---\ntitle: ...\n---\n# ...",        // required, Markdown with frontmatter
+  "metadata": {"card": {...}},                   // optional, merged over frontmatter (9.2)
+  "aliases": ["doi:10.1016/...", "inspire:123"], // optional, added to the derived ones
+  "pages":   [{"page": 1, "start": 0}, ...],     // optional (9.2)
+  "source":  {"pdf": "...", "git": "..."},       // optional
+  "if_version": "<sha256>",                      // optional: replace only this version
+  "fill": "server"                               // "server" (default) or "none"
+}
+```
+
+- `doc_id` is the stable id of the document (3.4); it is the path segment and must match
+  `[A-Za-z0-9._:-]+`. Ids are never derived from the content.
+- The server normalises line endings, parses the frontmatter, computes `version`,
+  derives metadata, profile fields and aliases (7), and stores the document in one
+  transaction together with the `after_store` hooks (8.3), the change-feed row and the
+  audit row.
+- If `version` and `metadata_hash` equal the stored ones and every index already holds
+  that version, the call changes nothing and returns `"changed": false`.
+- If only `metadata_hash` differs (a citation count, a licence, a journal reference), the
+  server updates the stored metadata, filter values and aliases, writes the change-feed
+  row, and does no chunking or embedding: metadata belongs to the document, not to its
+  chunks. Chunks carry no copy of it.
+- `if_version` makes the write conditional. A different current `version` returns 409
+  with the current `version` in the body, so nobody overwrites a document they did not
+  read. Omitted, the write is unconditional, as bulk ingest is.
+- `fill: "server"` chunks the document for every index of the collection that is
+  `building` or `ready` and embeds the chunks with the index's backend as a background
+  job. `fill: "none"` stores the document only; a worker then posts chunks (10.4). The
+  response returns `version`, `changed`, any warnings, and per index the state (10.3).
+- Alias conflicts and profile errors (a declared field of the wrong type) reject the
+  whole write with 422 and a list of problems. Undeclared metadata is kept.
+- A document over `ingest.max_chars` (default 20 million characters) is rejected with 413.
+
+`DELETE /collections/{c}/documents/{doc_id}` removes the document, its chunks, vectors,
+lexical data and aliases, and writes a change-feed row. An `If-Match` header with a
+`version` makes it conditional. `POST /collections/{c}/documents:delete` takes a list of
+ids, for pruning (10.5).
+
+### 10.3 Index states and visibility
+
+Per document and index, `state` is one of:
+
+| State | Meaning |
+|---|---|
+| `pending` | the version is stored; chunks are being built or embedded |
+| `lexical` | chunks and lexical data exist, vectors are still arriving |
+| `ready` | chunks, lexical data and all vectors exist |
+| `failed` | embedding failed after retries; `error` says why |
+
+- A new document is searchable lexically as soon as it is `lexical`; the vector leg
+  skips it until `ready`.
+- A new version of an existing document leaves the previous version serving until the new
+  one is `ready`; the switch is one transaction and the old chunks go to `chunk_history`.
+  A re-ingest therefore never shows a half-filled document. If embedding is disabled for
+  the index, `lexical` is enough to switch.
+- Replacing a document replaces all of its chunks in every index, because chunk ids and
+  boundaries follow from the text. After the switch the old chunks and vectors are
+  deleted; only `chunk_history` rows remain. A single document can therefore be replaced
+  at any time without touching the rest of the collection.
+- **Reuse of vectors (proposed).** The server keeps an embedding cache keyed on the
+  embedding fingerprint and the SHA-256 of the chunk text (`embed.cache`, default on).
+  A chunk whose text is unchanged in a new version takes its vector from the cache and
+  skips the model call. Most revisions of a paper change few chunks, but shifted chunk
+  boundaries limit the saving; measure it before relying on it.
+- `failed` documents are retried by a background sweep and by re-posting the document;
+  `GET /collections/{c}/indexes/{index}` reports counts per state.
+
+### 10.4 Chunk batches from a worker
+
+As in 1.6: a worker that holds the document text chunks it with the shared chunker and
+posts to `POST /collections/{c}/indexes/{index}/chunks` the document id, `version`,
+chunker version, embedding fingerprint and the chunks, with or without vectors. The
+document must exist with that `version`, or the batch is rejected (409). Rules:
+
+- A batch whose fingerprint or chunker version differs from the index's is rejected (1.6).
+- The server recomputes `chunk_id`, line numbers and page ranges from `seq` and the
+  character offsets, so clients cannot assign ids. Clients send `seq`, `char_start`,
+  `char_end`, `part`, `heading_path`, `text` and optionally the vector.
+- Chunks of one document and version may arrive in several batches. The document is
+  `lexical` once all chunks are present and `ready` when every vector is. The server
+  knows the expected count because the first batch states `n_chunks`.
+
+### 10.5 Synchronising a collection
+
+- `POST /collections/{c}/diff` takes a manifest, a list of `{doc_id, version,
+  metadata_hash}`, and returns `to_upload` (missing or different), and `to_delete`
+  (present in the collection, absent from the manifest). It deletes nothing. The client
+  uploads the first list, and prunes the second only when it chooses to, with
+  `documents:delete`. A `dry_run` of a prune is the `diff` call itself.
+- Idempotence: a document whose `version`, `metadata_hash` and index states already match
+  is skipped. A client may therefore run the whole chain again at any time.
+- Deletions need `write`. Because a wrong manifest can empty a collection, `diff` returns
+  `to_delete` only when `allow_prune` is true in the request, and a prune of more than
+  `ingest.prune_max_fraction` (default 0.2) of the collection is refused without
+  `force: true`.
+
+### 10.6 Hooks and the change feed
+
+- The hooks of 8.3 run in the same transaction as the write: `validate` before it,
+  `after_store` and `after_delete` after.
+- Every put and delete adds a row to `document_changes`. `GET /changes?collection=...
+  &after=<seq>&limit=` returns the rows of readable collections in order, with the cursor
+  for the next call; it is the way for a package running as a separate client to learn
+  what changed (8.8 item 4). Rows are kept for `changes.retention_days` (default 30); a
+  cursor older than that gets 410 and the client lists the collection with `diff`.
+
+### 10.7 The generic ingest CLI
+
+`pg-retrieve ingest <directory>` is an API client for anyone with a folder of Markdown:
+it walks the directory the user names, uses the relative path without extension as
+`doc_id`, sends the files with `fill: server`, and with `--prune` runs the diff and
+prunes. It reads no sidecars and knows no corpus. Corpus-specific chains (8.6) use the
+same client library, `pg_retrieve.client`, and the same endpoints.
+
+### 10.8 Scheduled ingestion
+
+The service has no scheduler and runs no ingestion of its own. Keeping a collection
+current is the job of the package that owns the corpus (8.6), run on a schedule outside
+the service. The core only makes repeated runs cheap and safe.
+
+**Jobs.** A package exposes ingestion as commands that can be re-run at any time, each
+doing one step: fetch metadata, detect new versions, convert, synchronise. A
+synchronising run follows one pattern:
+
+1. Build the manifest of the documents it holds (`doc_id`, `version`, `metadata_hash`).
+2. Send it to `diff` (10.5) and upload only `to_upload`.
+3. Prune only when the job is configured to, never after a partial fetch (below).
+
+An unchanged document costs one manifest line. A metadata-only change is an update
+without chunking or embedding (10.2). Only changed text is chunked and embedded (10.3).
+
+**Schedules are deployment configuration.** The reference platform runs each job as a
+Kubernetes CronJob with the package's container image and one command. Elsewhere the
+same commands run from cron, a systemd timer or a CI schedule. The core spec fixes no
+frequency. Each package documents the jobs it offers and a suggested schedule.
+
+**Credentials.** A job authenticates with a pg-retrieve token holding `write` on its
+collections (1); pruning also needs `write`, re-embedding `admin`. It never holds
+database credentials. The token is a secret of the job, not of the service.
+
+**State of a job.** The service keeps no local state, and a job should not need to
+either. What a job needs between runs belongs in one of three places:
+
+- the corpus source of truth, such as a registry or the documents themselves in a Git
+  repository, so additions have history and review;
+- a cache that can be rebuilt (fetched metadata, converted Markdown), on a persistent
+  volume or object storage, or simply rebuilt each run;
+- the collection itself, which `diff` compares against.
+
+**Failures.** A job exits non-zero on any failure, so the scheduler reports it. It
+writes the documents it could build and leaves the others as they are. A job that could
+not fetch its whole source must not prune, because a short manifest would delete
+documents that still exist; the prune guard (10.5) is the second line of defence. A
+failed run is repaired by the next one, since every step is idempotent.
+
+**Outbound requests.** Metadata lookups by an ingestion job (for example a literature
+database queried by identifier) send identifiers only, never document content. Content
+goes only to the configured model endpoint, and only from the service or a worker
+posting chunks (10.4). A job observes the rate limits of the sources it queries.
+
+**Concurrency.** Two runs of the same job must not overlap: the scheduler forbids it
+(for a CronJob, `concurrencyPolicy: Forbid`). Different jobs writing the same document
+are safe at the level of the API, as the last write wins, but should be avoided: one job
+owns the text of a document, and metadata comes from the same job or through it.
+
+### 10.9 Decisions taken
+
+- A document is stored once per collection; chunks, vectors and lexical data belong to
+  indexes (decided 2026-11-28).
+- `version` is the SHA-256 of the stored text, so clients can compute it; `metadata_hash`
+  is separate (decided 2026-11-28).
+- Chunk ids are computed by the server (decided 2026-11-28).
+- A new version replaces the old one in an index only when complete (decided 2026-11-28).
+- Deletions are explicit and guarded; a manifest diff never deletes by itself (decided
+  2026-11-28, resolving 8.8 item 10).
+- Whole-document write with a version check is part of the core API (resolving 8.8 item 1).
+- The change feed is a core endpoint (resolving 8.8 item 4).
+
+## 11. HTTP API
+
+### 11.1 Conventions
+
+- JSON over HTTPS. `Authorization: Bearer <token>` on every call (1.2, 1.3). No anonymous
+  access.
+- A collection the caller cannot read is 404; an action above the caller's role on a
+  readable collection is 403 (1.5). Other codes: 409 version mismatch, 410 gone
+  (superseded chunk, expired cursor), 413 too large, 422 validation, 429 rate limit.
+- Errors are `{"error": "<code>", "message": "...", "detail": {...}}`.
+- Lists are paged with `limit` and an opaque `cursor`; the response has `next`.
+- The same names and meanings as the MCP tools (4.4), so one description serves both.
+- The OpenAPI document is served at `/openapi.json` and is the reference for payloads.
+
+### 11.2 Endpoints
+
+| Area | Endpoint | Role |
+|---|---|---|
+| Identity | `GET /me`, `GET/POST /me/tokens`, `DELETE /me/tokens/{id}` (1.7) | any |
+| Collections | `GET /collections`, `POST /collections`, `GET/PATCH/DELETE /collections/{c}` | read / service admin / admin |
+| Grants | `GET/POST/DELETE /collections/{c}/grants` (1.7) | admin |
+| Profiles, lexicons | `/profiles`, `/lexicons`, `/collections/{c}/profiles`, `/collections/{c}/lexicons` (2.6, 7.2) | read / admin |
+| Indexes | `GET/POST /collections/{c}/indexes`, `GET/DELETE .../{index}`, `PUT .../{index}/status`, `PUT /collections/{c}/default-index` (3.5) | read / admin |
+| Documents | `GET /collections/{c}/documents` (list, `fields=`, filters, cursor) | read |
+| | `GET /collections/{c}/documents/{doc_id}` (`lines`, `section`, `pages`, `index`) | read |
+| | `GET /collections/{c}/documents/{doc_id}/outline` | read |
+| | `PUT`, `DELETE /collections/{c}/documents/{doc_id}` (10.2) | write |
+| | `POST /collections/{c}/documents:delete`, `POST /collections/{c}/diff` (10.5) | write |
+| Chunks | `POST /collections/{c}/indexes/{index}/chunks` (10.4) | write |
+| | `GET /chunks/{chunk_id}?index=` (11.4) | read |
+| Search | `POST /search` (11.3) | read |
+| Packages | `POST /resolve`, `POST /visible`, `GET /changes` (11.5) | read |
+| Service | `GET /info`, `GET /healthz`, `GET /readyz` | `/info` any; probes none |
+| UI | `GET /ui/me` (1.7) | any |
+
+Documents are addressed by `doc_id` or alias (`scheme:value`) wherever 7.4 says so; a
+`doc_id` that is also a valid alias form is read as an id first.
+
+### 11.3 Search
+
+`POST /search`, body as the MCP `search` tool (4.4): `query`, `lex`, `vec`, `hyde`,
+`collections`, `filters`, `index`, `mode`, `rerank`, `limit`, plus two parameters that
+resolve 8.8 item 8:
+
+| Parameter | Meaning |
+|---|---|
+| `fields` | profile or metadata field names to return with each hit (`rights`, `source`, `year`); only declared fields or `source` are accepted. Default none |
+| `text` | `snippet` (default) or `full`: the whole chunk text in the hit |
+
+Each hit carries the fields of 4.6 and 4.4, the score components (`bm25`, `vector`,
+`rrf`, `rerank`) and the requested `fields`. The response states the index used, whether
+expansion and reranking ran, which legs ran, and the time each stage took. The same two
+parameters are added to the MCP `search` and `get_chunk` tools. A request may switch each
+stage (`mode`, `expand`, `expand_hits`, `rerank`, `lex_ranker`, 13.1), which is what the
+evaluation uses (CLAUDE.md). The pipeline behind it is section 13.
+
+### 11.4 Chunks and stale ids
+
+`GET /chunks/{chunk_id}` returns text, provenance, neighbours and the requested `fields`,
+for the named or default index. An id that no longer exists but is in `chunk_history`
+returns 410 `superseded` with the document id, the version it came from, the current
+`version`, and the lines it covered; the caller can then read those lines of the current
+document. An id that was never known is 404.
+
+### 11.5 Endpoints for packages
+
+For in-process and separate pg-retrieve-wiki and similar packages (8.5). All apply the
+caller's access rights and reveal nothing about unreadable collections (resolving 8.8
+items 2 and 3).
+
+- `POST /resolve` takes a list of references (an id, an alias `scheme:value`, optionally
+  with `#section`) and returns, per reference, the readable documents it matches. A
+  reference matching only hidden documents looks like one matching nothing.
+- `POST /visible` takes `doc_ids` (or collection and id pairs) and returns those the
+  caller can read.
+- `GET /changes` is the change feed of 10.6.
+
+### 11.6 `/info`
+
+Returns the service version, a hash of the effective configuration (14.6), the enabled packages
+with versions, the models in use per stage (backend, model name, fingerprint, dimension),
+the lexical backend, the default index per readable collection, and the profile and
+lexicon versions. It lets an evaluation run record exactly what it measured (CLAUDE.md).
+
+### 11.7 Decisions taken
+
+- The HTTP API mirrors the MCP tools for search and reading, so the two cannot drift
+  (decided 2026-11-28).
+- `/resolve`, `/visible` and `/changes` are the public contract that packages use instead
+  of reading core tables (resolving 8.8 items 2 to 4).
+- A stale chunk id is answered with 410 and the data to recover, not 404 (resolving 8.8
+  item 9).
+- `fields` and `text` on search resolve 8.8 item 8.
+
+## 12. Chunker
+
+### 12.1 Purpose and scope
+
+The chunker cuts a stored document (9.2) into the chunks of one index. It decides what
+the lexical and vector legs see and what a citation can point to, so its output must be
+stable: the same text and options give the same chunks on the server and on a worker
+(10.4). This section specifies the built-in `markdown` chunker. Written 2026-11-28;
+everything here is proposed until the open points (12.10) are settled.
+
+It works in two stages:
+
+1. a **structure pass** (12.3), the same for every index: headings, sections, code,
+   math, tables, paragraphs and sentences;
+2. a **grouping strategy** (12.5), chosen per index: how those pieces are put together
+   into chunks. `length` (the default) cuts near a target size, `section` cuts at
+   headings, and `semantic` cuts where the meaning shifts.
+
+Requirements it meets, from CLAUDE.md and sections 3 to 5:
+
+- about 900 tokens per chunk with 15% overlap, breaking preferably at headings, code
+  fences and paragraphs, never inside a code block (as qmd does, `docs/prior-art.md`);
+- a heading path, character offsets, line range and page range on every chunk;
+- the figure, table and equation treatment of 5.2;
+- the heading tree of the outline (4.4) comes from the same structure pass, so sections
+  and chunks agree;
+- pluggable, so grouping strategies and other chunkers can be compared as indexes over
+  the same documents (3, CLAUDE.md "Chunking").
+
+### 12.2 Interface
+
+```python
+class Chunker(Protocol):
+    name: str  # "markdown", or a third-party name
+    version: str  # changes whenever the output can change
+
+    def chunk(
+        self, doc: Document, options: Mapping[str, Any], embed: Embedder | None
+    ) -> list[Chunk]: ...
+
+
+@dataclass(frozen=True)
+class Chunk:
+    seq: int  # 0, 1, 2 ... in document order
+    char_start: int  # span in the stored text, end exclusive
+    char_end: int
+    part: Literal["text", "table"]
+    heading_path: tuple[str, ...]  # heading titles from the top, at char_start
+    text: str  # the text to index (12.7), not always the raw slice
+```
+
+- `Document` gives the stored `text`, `title` and the frontmatter's end offset.
+- `embed` is passed only to a strategy that needs a model (`semantic`); the others get
+  `None` and must not need it.
+- The server derives `chunk_id` (9.2), line numbers and pages from `seq` and the offsets;
+  a chunker never computes them.
+- Offsets count Unicode code points of the stored text (Python string indices). Clients
+  in other languages convert; UTF-16 or byte offsets are never stored.
+- An index records `chunker`, `chunker_version` and the options (3.2), the strategy
+  among them. Its `chunker_version` is `<name>/<version>/<first 8 hex of SHA-256 of the
+  canonical JSON of the options>`, so changing the strategy or any option is a new
+  chunker version and therefore a new index, like a lexicon change (2).
+- Plugins register whole chunkers under the entry point `pg_retrieve.chunkers`, and
+  grouping strategies for the `markdown` chunker under `pg_retrieve.chunk_strategies`.
+  The chunker library is part of the client package, so a worker chunks with exactly the
+  server's code; a batch with a different `chunker_version` is rejected (10.4).
+
+### 12.3 Structure pass
+
+A line-based scan of the text after the frontmatter. It is not a full CommonMark parser:
+it recognises what Docling and hand-written Markdown produce, and treats everything else
+as paragraph text. Blocks:
+
+| Block | Recognised by | Atomic |
+|---|---|---|
+| heading | ATX `#` to `######` followed by a space; setext (`===`, `---` under a text line) | yes |
+| code | a fence of three or more backticks or tildes up to the matching fence, or to the end of the document | yes |
+| display math | a line starting with `$$` up to the line ending with `$$` (often the same line); also `\[` ... `\]` | yes |
+| table | consecutive lines starting with `\|` that include a delimiter row (`\|---`); an HTML `<table>` ... `</table>` | split by rows only (12.7) |
+| image | a line that is only `![...](...)` | yes |
+| horizontal rule | `---`, `***` or `___` alone on a line (not under text) | yes |
+| list item | a line starting with `-`, `*`, `+` or `1.` and its indented continuation | no |
+| paragraph | consecutive non-blank lines that are none of the above | no |
+| blank | empty or whitespace-only lines | n/a |
+
+- Headings inside code blocks are not headings.
+- A heading's level is the number of `#` (setext: 1 for `=`, 2 for `-`). A leading number
+  (`4.2`, `A.1`, `IV.`) is recorded separately as the section number for `get_document`
+  selectors (4.4); the title keeps it.
+- Docling sometimes emits every heading at level 2. The structure pass keeps the levels
+  as written; inferring levels from section numbers is an option (`infer_levels`,
+  default off) to evaluate.
+- **Sections.** A section is a heading with the blocks up to the next heading of any
+  level; text before the first heading is a section without a heading. Sections nest by
+  level into the heading tree (title, number, level, char and line range), which is
+  stored for the outline once per document version, independent of the index.
+- **Sentences.** Paragraphs and list items are split into sentences at `.`, `?`, `!` or
+  `:` followed by whitespace and a capital letter, a digit or an opening bracket, except
+  after common abbreviations (`e.g.`, `i.e.`, `Fig.`, `Eq.`, `Ref.`, `et al.`, `cf.`,
+  `vs.`, single capital initials), and never inside inline math. The list of
+  abbreviations is an option (`abbreviations`). Sentences are the smallest units of the
+  `semantic` strategy and the fine break points of the others.
+- **Break points.** Between any two blocks, between sentences, at line ends and at
+  spaces; never inside an atomic block, and never directly after a heading (a heading
+  belongs to the text below it, so a break goes before it).
+
+### 12.4 Sizes and options
+
+Sizes are counted in characters, not tokens. The default target is 3,000 characters,
+about 900 tokens at the 3.4 characters per token measured on the DELPHI corpus with both
+candidate tokenizers (12.11); qmd itself cut at 2,700 characters. Characters keep the chunker independent of any tokenizer, so indexes with different
+embedding models can share chunk boundaries (3.6) and a worker needs no model to chunk.
+The cost is that the token count varies with the text: scanned and formula-heavy text
+has fewer characters per token. 12.8 guards against exceeding a model's input limit.
+
+| Option | Default | Used by | Meaning |
+|---|---|---|---|
+| `strategy` | `length` | all | `length`, `section` or `semantic` (12.5) |
+| `target_chars` | 3000 | all | aim for chunks of this length |
+| `max_chars` | 3600 | all | no chunk is longer, except an unsplittable block (12.6) |
+| `min_chars` | 500 | all | shorter pieces are merged with a neighbour (12.6) |
+| `overlap` | 0.15 | all | share of `target_chars` repeated at the start of the next chunk, within a section |
+| `window` | 0.3 | `length` | the break is searched in the last `window` share before the target |
+| `scores`, `decay` | 12.5.1 | `length` | base scores of break points and their decay |
+| `pack_level` | 2 | `section` | sections are not packed across a heading of this level or higher |
+| `semantic_model` | the index's embedding model | `semantic` | fingerprint of the model that embeds sentences |
+| `semantic_buffer` | 1 | `semantic` | sentences on each side embedded with a sentence |
+| `semantic_percentile` | 90 | `semantic` | distances above this percentile of the document count as shifts |
+
+### 12.5 Grouping strategies
+
+All strategies return spans over the blocks and sentences of 12.3 and keep the common
+rules of 12.6.
+
+#### 12.5.1 `length` (default)
+
+Cuts near the target size at the best structural break, as qmd does. The chunker walks
+the document from the end of the frontmatter, cutting one chunk at a time.
+
+1. **Rest fits.** If the remaining text is at most `max_chars`, it is the last chunk.
+2. **Candidates.** Otherwise, every break point (12.3) between `start + target_chars ×
+   (1 − window)` and `start + max_chars` is a candidate.
+3. **Score.** Each candidate has a base score by what it separates:
+
+   | Break before or at | Base |
+   |---|---|
+   | heading level 1 | 100 |
+   | heading level 2 | 90 |
+   | heading level 3 | 80 |
+   | heading level 4 to 6 | 70 |
+   | after a code, math or table block, or a horizontal rule | 60 |
+   | blank line between paragraphs | 20 |
+   | between list items | 10 |
+   | sentence end | 5 |
+   | line end | 2 |
+   | space | 1 |
+
+   The score is `base × (1 − 0.7 × (d / W)²)`, where `d` is the distance from the target
+   end and `W` the window length; past the target the distance counts double. The
+   highest score wins; ties go to the earlier position.
+
+A chunk may span a section boundary when a section is short; its heading path is the one
+at its start.
+
+#### 12.5.2 `section`
+
+Cuts at headings only, so a chunk is a section or a run of small sections, never half of
+one with half of the next.
+
+1. **Pack.** Walk the sections in order and add each to the current chunk while the
+   total stays within `target_chars` and no heading of level `pack_level` or higher (a
+   smaller number) lies between them. With the default, subsections of one chapter are
+   packed together; chapters are not.
+2. **Fits.** A section within `max_chars` that cannot be packed is a chunk of its own.
+3. **Too long.** A section longer than `max_chars` is cut with `length` inside it, its
+   pieces keeping its heading path, with overlap between the pieces.
+4. **No overlap between sections.** Overlap applies only between pieces of one section.
+
+The heading path of a packed chunk is that of its first section; the headings of the
+others stay in its text, so they are indexed and visible.
+
+#### 12.5.3 `semantic`
+
+Cuts inside a section where the meaning shifts most, measured by embeddings of
+consecutive sentences. Specified so that it fits the interface; built only when the
+evaluation shows a need (12.9).
+
+1. **Units.** The sentences of each section, with each atomic block and each table as a
+   unit of its own.
+2. **Embeddings.** Each unit is embedded together with `semantic_buffer` units on each
+   side, by `semantic_model`, through `embed`. Units are embedded with the model's
+   document prefix and without the context line of 12.8.
+3. **Distances.** For each gap between consecutive units in a section, the distance is
+   `1 − cos` of the two embeddings. A gap whose distance is above the
+   `semantic_percentile` of all gaps in the document is a shift.
+4. **Cut.** Each section is a span to start with; headings are always cuts. A span longer
+   than `target_chars` that contains a shift is cut at its largest shift, and a span
+   longer than `max_chars` at its largest distance, as long as both sides keep at least
+   `min_chars`. Repeat until no span can be cut. Ties go to the earlier gap.
+5. **Merge.** A span shorter than `min_chars` is merged with the neighbour in its section
+   across the smaller distance, within `max_chars`.
+
+Rules that follow from the model:
+
+- `semantic_model` is a fingerprint (CLAUDE.md "Embedding compatibility") and part of
+  the options, so it is part of `chunker_version`. A worker chunking for the index must
+  use the same model and backend, or its batches are rejected.
+- Embeddings are not bit-identical across hardware, so a near-tie can fall differently
+  on another run. The chunks of one document version in one index are therefore
+  computed once and never recomputed: an unchanged version is skipped on re-ingest
+  (10.5), and chunk ids stay valid. A new version is chunked afresh, as with every
+  strategy.
+- Cost: one embedding per sentence, on the order of millions for the DELPHI corpus, on
+  top of the chunk embeddings. A `semantic` index is filled by a worker with a GPU
+  (10.4), not by the server through a shared gateway. Sentence vectors go through the
+  embedding cache (10.3), keyed by the window text.
+
+### 12.6 Rules common to all strategies
+
+- **Coverage.** The chunks, in order, cover the text after the frontmatter: every block
+  is in some chunk (removed parts of 12.7 aside), and consecutive chunks either touch or
+  overlap.
+- **Overlap.** The next chunk starts `overlap × target_chars` before the cut, moved
+  forward to the next sentence or line start. There is no overlap when the cut is at a
+  heading, so a new section starts clean, and the overlap never starts inside an atomic
+  block (it then starts after the block).
+- **Oversized atomic blocks.** A code or math block longer than `max_chars` is split at
+  line ends, the only exception to "never inside a code block". Each piece is its own
+  chunk; the opening fence line is repeated at the start of each piece's index text.
+  Tables are split by rows (12.7).
+- **Long sentences.** A sentence longer than `max_chars` (a garbled scan, a reference
+  list without punctuation) is split at line ends, then at spaces.
+- **Small pieces.** A last chunk, or a piece left by a cut, shorter than `min_chars` is
+  merged into its neighbour in the same section if the result is within `max_chars`.
+- **Heading path.** The heading path of a chunk is the path in force at `char_start`. The
+  outline maps each section to every chunk that overlaps it (4.4).
+
+### 12.7 Figures, tables and equations
+
+The defaults of 5.2, made precise:
+
+- **Figures.** Image blocks and inline image links are removed from the index text. Alt
+  text that is not a file name stays. Captions are ordinary paragraphs and stay.
+- **Tables.** A table of at most `table_inline_max` characters (default 1,200) stays in the
+  text flow as an atomic block. A larger table becomes its own chunks with `part:
+  table`: the caption (the nearest paragraph within two blocks before or after the table
+  that starts with `Table`, `Tab.` or `Tabelle` and a number), the header row and as many
+  rows as fit `target_chars`, the header repeated in each piece. The span of a table
+  chunk covers its rows; the caption is copied into its text, so its offsets cover only
+  the rows. For the surrounding text, the table is a cut with base score 60 in
+  `length`, and the end of a unit in `semantic`.
+- **Table quality.** A table whose cells are more than `table_max_empty` (default 0.5)
+  empty, or whose non-empty cells are more than `table_max_garbled` (default 0.3) single
+  characters or symbols, is marked broken and not indexed. It stays in the document and
+  in reading; the outline lists it. The counts per document are reported by the index
+  state, so the thresholds can be tuned on the corpus.
+- **Equations.** Inline math stays in the sentence. Display math is an atomic block in
+  the text flow. Both reach the lexical leg through the normaliser (2).
+
+### 12.8 Text for the two legs
+
+A chunk's `text` is what both legs index, built from the span with the removals of 12.7.
+What each leg adds:
+
+- **Lexical leg.** The normaliser (2) runs on `text`, and on the heading path and the
+  document title, which are added to the chunk's `tsvector` (6.3) with weight A. The
+  prose and symbol parts of 2.4 keep their own weights, which must not be A. `ts_rank_cd` ranks a match in a heading higher; the BM25 ranker
+  (6.4) ignores weights and counts those terms like body text. Whether headings help is
+  for the evaluation; the option `index_headings` (default on) turns them off.
+- **Vector leg.** The embedding input is the model's document prefix (from the
+  fingerprint, CLAUDE.md "Task prompts"), then a context line
+  `<title> | <heading path joined by " > ">`, then `text`. The context line is the
+  option `context_header` (default on), so an evaluation can compare it.
+- **Model limit.** When an index is created, the server checks that `max_chars` divided by
+  `chars_per_token_min` (default 1.8, the 1st percentile measured in 12.11) plus the
+  context line fits the embedding model's input limit from the fingerprint, and refuses
+  the index otherwise. Chunks the endpoint still truncates are counted in the index state
+  as warnings, never silently.
+
+### 12.9 Determinism, tests and what is built
+
+- `length` and `section` are pure functions of the text, the title and the options: no
+  locale, no randomness, no model, no clock. Regular expressions use explicit character
+  classes so the result does not depend on the Python version.
+- `semantic` is deterministic for given embeddings only (12.5.3); its chunks are computed
+  once per document version and index.
+- Any change of output for the same input bumps `version`. CI runs golden tests for
+  `length` and `section`: fixture documents (headings at all levels, long code, display
+  math, a large and a broken table, a paragraph longer than `max_chars`, frontmatter only,
+  no headings, a non-English text, a chapter of many small subsections) with their
+  expected spans and texts. A change of the golden files without a version bump fails.
+  `semantic` is tested with a fake embedder that returns fixed vectors.
+- The client library and the server import the same module, `pg_retrieve.chunking`;
+  there is no second implementation.
+- **Built first:** the structure pass, `length` and `section`. `semantic` is built when
+  the evaluation shows that the other two fall short, for example on long chapters
+  (CLAUDE.md "Chunking"). Published comparisons have found small and inconsistent gains
+  for semantic chunking over structure-aware fixed-size chunking, at much higher cost
+  (not re-checked for this spec).
+
+### 12.10 Open points
+
+1. **Characters or tokens.** Characters are proposed (12.4); the measurement (12.11)
+   shows that both candidate tokenizers give nearly the same counts, so chunk boundaries
+   can be shared between their indexes. The alternative, counting tokens with one fixed
+   tokenizer, remains possible if the evaluation finds the varying token count harmful.
+2. **Own scanner or a parser library.** The structure pass is specified as an own
+   line scanner. markdown-it-py (with the dollar-math plugin) would cover more edge
+   cases at the cost of a dependency, whose version would then be part of the chunker
+   version.
+3. **Table thresholds.** `table_inline_max` stays 1,200 characters for now. On the
+   sample, 36% of tables are larger and hold 80% of the table text; 2,000 would give
+   23% and 70%. The evaluation decides. The quality thresholds flag about 1% of tables
+   each (12.11); whether those are the broken ones needs a look at examples.
+4. **Sentence splitting** in non-English documents and in scans: the abbreviation list
+   and the rule are tuned for English; check on the roughly 200 non-English documents.
+5. **Agreement with qmd.** The base scores of `length` follow qmd's ordering (headings,
+   then fences and rules, then paragraphs), but qmd's exact table and decay were not
+   verified; the numbers here are ours.
+
+### 12.11 Measured on the DELPHI corpus (2026-11-28)
+
+A sample of 172 documents drawn from `md/manifest.jsonl` (40 each of notes, conference,
+publications and theses, 6 each of other and reviews; seed 42; 20 MB), plus the
+`content_vectors` table of the two qmd indexes (`docs/corpus.md`).
+
+**Characters per token**, over 3,174 windows of 3,600 characters (the frontmatter
+excluded), with the tokenizers of Qwen3-Embedding-0.6B and EmbeddingGemma-300m (the
+latter from the public copy `unsloth/embeddinggemma-300m`, since Google's repository is
+gated):
+
+| Tokenizer | Whole documents | Window mean | 5th percentile | 1st percentile | Minimum |
+|---|---|---|---|---|---|
+| Qwen3 | 3.15 to 3.55 by category | 3.89 | 2.17 | 1.86 | 1.56 |
+| Gemma | 3.28 to 3.73 by category | 3.87 | 2.23 | 1.77 | 1.48 |
+
+- 3,600 characters were a median of about 1,000 tokens, 1,650 at the 95th percentile,
+  2,000 at the 99th and 2,430 at most. EmbeddingGemma on the gateway accepts 2,048 tokens
+  (`docs/cern-infrastructure.md`), so the earlier defaults (3,600 target, 4,800 maximum,
+  2.5 characters per token) would have been truncated on dense text. Hence the new
+  defaults: a 3,000 target and a 3,600 maximum, checked against 1.8 characters per token
+  (2,000 tokens plus the context line).
+- **qmd** cut by characters, not tokens: the distance between chunk starts never exceeds
+  2,295 characters in either index, which is 0.85 of 2,700 (900 tokens at three
+  characters, minus 15% overlap). The mean distance was 1,740 characters (gemma) and
+  1,690 (qwen).
+
+**Headings.** 175 level-1 headings (the title, one per document), then 2,380 at level 2,
+2,444 at level 3, 1,696 at level 4 and 246 at level 5. Of 4,235 numbered headings, only 5
+have a level that does not match the depth of their number. The heading heuristics of
+the upstream repository already give consistent levels, so `infer_levels` is not needed
+for DELPHI, and `pack_level` 2 packs subsections within a chapter as intended.
+
+**Tables.** 1,817 pipe tables in the sample, median 822 characters, 90th percentile
+4,600, largest 26,700. Larger than 1,200 characters: 36% of tables, 80% of the table text;
+larger than 3,600: 13% and 55%. More than half the cells empty: 23 tables (1.3%); more
+than 30% single-character cells: 22 (1.2%). A caption (`Table`, `Tab.`, `Tabelle` or
+`Tableau` with a number) within six lines: 62%. These differ from the counts in 5.1,
+which were measured on the whole corpus with other definitions; 5.1 is not changed.
+
+**Other.** 95 code blocks, median 218 characters, 7 longer than 4,800 (author lists);
+6,557 display-math lines; 155 of 172 documents in English, the rest French, German,
+Italian and Spanish.
+
+## 13. Search pipeline
+
+### 13.1 Purpose and stages
+
+How a `search` request (4.4, 11.3) becomes a ranked list of chunks. Written 2026-11-28;
+everything here is proposed until the open points (13.11) are settled. The stages, each
+switchable per request so the evaluation can compare them (CLAUDE.md):
+
+1. **Scope** (13.2): the readable collections, their indexes, the filters.
+2. **Query plan** (13.3): the original query plus expanded or agent-supplied `lex` and
+   `vec` queries.
+3. **Legs** (13.4, 13.5): one ranked list per query, leg and index.
+4. **Fusion** (13.6): Reciprocal Rank Fusion of all lists.
+5. **Hit expansion** (13.7): optional, by a package hook.
+6. **Rerank** (13.8): optional, of the fused top candidates.
+7. **Results** (13.9): limits per document, snippets, fields, score components.
+
+| Switch | Values | Default |
+|---|---|---|
+| `mode` | `lex`, `vec`, `hybrid` | `hybrid` |
+| `expand` | true, false | `search.expand.enabled` |
+| `rerank` | true, false | `search.rerank.enabled` |
+| `expand_hits` | true, false | false |
+| `lex_ranker` | `ts_rank_cd`, `bm25` | `lexical.ranker` (6.2) |
+| `explain` | true, false | false: when true, every hit also reports its rank in each list |
+
+### 13.2 Scope
+
+- **Collections.** The request's `collections` (names or prefixes) intersected with the
+  readable ones (1.5); none given means all readable. A named collection that is not
+  readable behaves as nonexistent.
+- **Indexes.** Each collection answers with its default index, or with the index named in
+  the request, which every named collection must have in status `ready` (3.3).
+- **Current versions only.** Every leg reads chunks through `document_index_state`, so
+  only the version currently served in that index is searched (9.3), never the chunks of
+  a version still being built or already replaced.
+- **Filters.** The metadata filters (7.3) and `alias` filters (7.5) become one predicate
+  on `documents`, applied inside each leg's statement before ranking, never after.
+
+### 13.3 Query plan
+
+The plan is the list of queries each leg runs. Every query carries a weight for fusion.
+
+- **Agent queries.** When `lex` or `vec` is given, there is no expansion. `lex` queries go
+  to the lexical leg, `vec` queries and `hyde` to the vector leg, each with weight 1. A
+  `query` given as well goes to both legs as the original.
+- **Human queries.** When only `query` is given, it always goes to both legs with weight
+  `search.original_weight` (default 2, as in qmd). If expansion is on, the expansion
+  backend adds up to `search.expand.max_lex` (default 2) lexical and
+  `search.expand.max_vec` (default 2) vector queries, and a `hyde` passage when
+  `search.expand.hyde` is on (default off, CLAUDE.md), each with weight 1.
+- **Expansion backends.** `prompt` (a small chat model with instructions; the prompt text
+  is configuration with a version) or `qmd` (the query-expansion model, local or served).
+  Both return typed lines, `lex: ...`, `vec: ...`, `hyde: ...`, parsed the same way;
+  unknown lines are ignored. Results are cached by backend, model, prompt version and
+  query. A timeout (`search.expand.timeout_ms`, default 3000) or a parse failure falls
+  back to the original query alone, and the response says `expansion: failed`.
+- **Limits.** At most 4 `lex` and 4 `vec` queries, each at most 1,000 characters; more is
+  a 422 error.
+- **Lexical syntax.** In a lexical query, text in double quotes is a phrase, and a term
+  with a leading `-` is excluded. Phrases and exclusions restrict the candidates
+  (`tsv @@`) without adding to the score (6.4); the remaining terms are ORed and scored.
+  The normaliser of the index (2) runs on every term and phrase.
+- **Vector queries** are embedded with the model's query prefix (CLAUDE.md "Task
+  prompts"), once per distinct embedding fingerprint among the indexes in scope. Query
+  embeddings are cached by fingerprint and text.
+
+### 13.4 Lexical leg
+
+One ranked list per lexical query and index.
+
+- `tsvector` storage: the candidate set and score of 6.4 for `bm25`, or `ts_rank_cd` over
+  the same candidates, in one statement with the collection, version and filter
+  predicates. `pg_textsearch` storage: the extension's own operator and score, with the
+  same predicates.
+- Each list holds the top `search.lex_k` chunks (default 50).
+- The lexical score is reported with the name of the ranker that produced it. Scores of
+  different indexes are not comparable and are never compared; fusion uses ranks only.
+
+### 13.5 Vector leg
+
+One ranked list per vector query and index.
+
+- The query vector is compared with `<=>` (cosine distance) on the index's vector table
+  (9.2), and the score reported is the similarity `1 − distance`.
+- **Approximate search.** The HNSW index with `hnsw.ef_search` = `search.vec.ef_search`
+  (default 100). Because the version and any filter restrict the rows, the iterative scan
+  is always on: `hnsw.iterative_scan = relaxed_order` with `hnsw.max_scan_tuples` =
+  `search.vec.max_scan_tuples` (default 20,000). Relaxed order means the outer statement
+  sorts the found rows again by exact distance.
+- **Exact search.** When a filter is selective, an exact scan over the filtered chunks is
+  both faster and complete. If the filter matches at most `search.vec.exact_max`
+  chunks (default 5,000, estimated from the documents matched times their chunk counts),
+  the leg skips HNSW and orders the filtered chunks by exact distance.
+- Each list holds the top `search.vec_k` chunks (default 50). A list that comes back
+  shorter than asked because the scan limit was reached is marked in the response.
+
+### 13.6 Fusion
+
+Reciprocal Rank Fusion over all lists of 13.4 and 13.5:
+
+```
+rrf(c) = Σ over lists l containing c   w_l / (k + rank_l(c))
+```
+
+- `k` is `search.rrf.k` (default 60); `w_l` is the weight of the list's query (13.3);
+  ranks start at 1.
+- Lists of different indexes and models fuse on ranks alone, so a search over
+  collections with different embedding models is well defined.
+- With `mode` `lex` or `vec`, only that leg's lists are fused, so the result still
+  carries an `rrf` score and is ordered the same way as a hybrid result.
+- qmd adds a small bonus for top-ranked hits; here it is the option
+  `search.rrf.top_bonus` (default 0, off) until the evaluation shows it helps.
+- Ties are broken by the better best rank in any list, then by chunk id, so the same
+  request on the same data gives the same order.
+- The top `search.fuse_k` (default 30) fused chunks go on to the next stages.
+
+### 13.7 Hit expansion
+
+When the request sets `expand_hits` and a package provides the hook (8.3), the fused
+candidates are passed to `expand_hits(hits, reader)` after fusion. Added chunks carry
+`rrf` 0, the component `expanded_from` (the hit that led to them) and enter reranking
+like the others. Without reranking they follow the fused hits. This resolves 8.8 item 6:
+a per-request switch and its own score component.
+
+### 13.8 Rerank
+
+Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"):
+
+- **Input.** The rerank query is the original `query`; if there is none, the first `vec`
+  query, else the first `lex` query. Each candidate is passed as its context line (title
+  and heading path, 12.8) and its text, cut to `search.rerank.max_chars` (default 2,000)
+  at a sentence end.
+- **`llm` backend.** A small chat model is asked whether the passage answers the query,
+  with a one-word answer. With `top_logprobs`, the score is `p(yes) / (p(yes) + p(no))`;
+  without, the model is asked for a number from 0 to 10, parsed and divided by 10. The
+  prompt is configuration with a version.
+- **`cross-encoder` backend.** A local Qwen3-Reranker, scored with its yes/no logits in
+  the same way. Never required on the search service.
+- **Calls** run in parallel up to `search.rerank.concurrency` (default 4). Scores are
+  cached by backend, model, prompt version, query and chunk id.
+- **Failure.** If any candidate is not scored within `search.rerank.timeout_ms` (default
+  5,000) or cannot be parsed, the whole result keeps the fused order and the response
+  says `rerank: failed` or `partial`, with the scores that did arrive reported. A
+  partial rerank never reorders.
+- **Blend.** The final score mixes the rerank score with the fused position, so the top
+  retrieval hits keep influence, as in qmd:
+  `final = (1 − β) · rerank + β · rrf / rrf_max`, with β 0.75 for fused ranks 1 to 3, 0.6
+  for 4 to 10 and 0.4 below (option `search.rerank.position_weights`). With the option
+  `search.rerank.blend` = `replace`, the rerank score alone orders. qmd's exact weights
+  were not verified (`docs/prior-art.md`); these are ours.
+
+### 13.9 Results
+
+- **Per document.** At most `max_per_doc` hits from one document (request parameter,
+  default 3), so one long thesis does not fill the list; the next document's hits move
+  up. Hits from adjacent, overlapping chunks of one document both count.
+- **Limit.** `limit` hits (default 10, at most 50), in final order.
+- **Snippet.** With `text: snippet`, up to `search.snippet_chars` (default 300) of the
+  chunk, centred on the first occurrence of a lexical query term or phrase (compared
+  case-insensitively on the raw text), or the chunk start when none occurs; cut at word
+  boundaries, with the line range of the snippet. With `text: full`, the whole chunk text.
+- **Fields of a hit.** Those of 4.4 and 4.6, the requested `fields` (11.3), and the score
+  components: `lex` (with `lex_ranker`), `vector`, `rrf`, `rerank`, `final`, and with
+  `explain` the rank in each list.
+- **Response.** Besides the hits: for each collection the index used with its
+  fingerprint; the queries that ran per leg, expanded ones included, so the evaluation
+  sees what was searched; the status of expansion, hit expansion and rerank (`off`,
+  `ok`, `partial`, `failed`); whether a vector list was cut short (13.5); the time each
+  stage took; and the time of the lexical statistics used by `bm25` (6.5).
+
+### 13.10 Limits and caches
+
+- **Time.** The whole request is bounded by `search.timeout_ms` (default 15,000). Model
+  stages have their own timeouts and fall back as above, so a slow endpoint degrades
+  the result instead of failing it. The database legs have a statement timeout of
+  `search.db_timeout_ms` (default 5,000); a leg that times out fails the request with
+  503, since a result without it would be misleading.
+- **Caches.** Query embeddings, expansions and rerank scores are cached in process (LRU,
+  sizes in configuration), which keeps the service free of local state that matters. A
+  shared cache in the database is a later option if several replicas repeat the same
+  queries.
+- **Targets.** Without expansion and rerank, a median below 300 ms on the reference
+  instance for the DELPHI corpus; with them, the model endpoint's latency dominates.
+  Measured before defaults are fixed, not guaranteed by design.
+
+### 13.11 Open points
+
+1. **Weights and sizes.** `k` 60, the original weight 2, `lex_k`, `vec_k` 50 and `fuse_k`
+   30 follow qmd; the evaluation sets them.
+2. **Rerank prompt and blend.** The prompt, the 0 to 10 fallback and the position
+   weights need the gateway test of `top_logprobs` (CLAUDE.md todo) and the evaluation.
+3. **Exact search threshold.** `search.vec.exact_max` is a guess; measure exact against
+   HNSW latency on the reference instance.
+4. **`max_per_doc`.** 3 is a guess; agents reading outlines may prefer 1 with more
+   documents.
+5. **Shared caches** across replicas, if the deployment runs more than one.
+
+## 14. Configuration
+
+### 14.1 Purpose and principles
+
+Everything that differs between deployments is configuration: endpoints, model names,
+credentials, sizes, weights and feature flags (CLAUDE.md "Config"). Written 2026-11-28;
+proposed until the open points (14.9) are settled.
+
+- **One model.** A single typed configuration object (Pydantic), read once at start-up and
+  validated completely before the service accepts requests. Unknown keys are errors, so a
+  misspelt key does not silently fall back to a default. A change needs a restart; there
+  is no reload.
+- **Generic defaults.** Defaults suit local development: PostgreSQL on localhost and no
+  model endpoint. No CERN or institute value is a default in code; those live in the
+  example files of the repository and in deployment packages (8.6).
+- **Runs on PostgreSQL alone.** With no model endpoint configured, the service runs
+  lexical search only: indexes have no vector leg, and expansion and rerank are off.
+  Every model stage is an addition, never a requirement.
+- **Secrets are separate.** API keys, database passwords and signing keys never appear in
+  the configuration file, in `/info`, in logs or in the config hash.
+
+### 14.2 Sources
+
+In increasing priority:
+
+1. **Defaults** in code (14.4).
+2. **A YAML file** at the path in `PG_RETRIEVE_CONFIG` (default none). On OpenShift this
+   is a ConfigMap. Values may reference the environment as `${NAME}` or
+   `${NAME:-default}`; a reference to an unset variable without default is an error.
+3. **Environment overrides** for any key, as `PGR_` plus the key path in capitals with
+   `__` between levels: `PGR_SEARCH__RRF__K=40`. Meant for tests and quick changes, not
+   as the main way to configure.
+4. **Secrets** by name, each from an environment variable or, with the suffix `_FILE`,
+   from a file (a mounted Kubernetes secret): `PGR_MODEL_API_KEY` or
+   `PGR_MODEL_API_KEY_FILE`. The configuration refers to a secret by name
+   (`api_key_secret: PGR_MODEL_API_KEY`), never by value.
+
+The database connection also honours the libpq variables (`PGHOST`, `PGPORT`, `PGUSER`,
+`PGDATABASE`, `PGPASSWORD`, `PGSSLMODE`), so the same `.env` serves `psql`, the skills
+and the service.
+
+### 14.3 Models
+
+Models are declared once, by name, and referred to by name from indexes and stages.
+
+```yaml
+models:
+  endpoints:
+    gateway:
+      base_url: ${MODEL_BASE_URL}
+      api_key_secret: PGR_MODEL_API_KEY
+      timeout_ms: 30000
+      max_concurrency: 8          # requests in flight to this endpoint
+  embedding:
+    gemma:
+      backend: openai             # or local
+      endpoint: gateway
+      model: embeddinggemma-300m  # the name the endpoint knows
+      repository: google/embeddinggemma-300m
+      revision: <commit or tag>
+      dimension: 768
+      normalise: true             # L2-normalise vectors before storing
+      query_prefix: "task: search result | query: "
+      document_prefix: "title: none | text: "
+      max_input_tokens: 2048
+      batch_size: 64
+  chat:
+    small:
+      backend: openai
+      endpoint: gateway
+      model: <chat model>
+      max_tokens: 256
+      temperature: 0
+  local:
+    model_dir: /models            # GGUF files for the local backend, workers only
+```
+
+- **Fingerprint.** An embedding model's fingerprint is the first 16 hex digits of the
+  SHA-256 of the canonical JSON of `repository`, `revision`, `dimension`, `normalise`,
+  `query_prefix` and `document_prefix`. The backend, endpoint and serving name are not
+  part of it: vectors from the `openai` and `local` backends of the same model are meant
+  to be interchangeable, which the compatibility check verifies (CLAUDE.md "Embedding
+  compatibility"). An index stores the fingerprint and the full model entry (3.2); a
+  configuration whose entry for that name has a different fingerprint leaves the index
+  unusable for the vector leg until it is changed back or a new index is built.
+- **Prefixes** are configuration per model, never code (CLAUDE.md "Task prompts"). The
+  values above are examples for EmbeddingGemma, not defaults.
+- **Dimension check.** At start-up the service embeds one short text per `openai`
+  embedding model in use and compares the length with `dimension`. A mismatch makes the
+  indexes using that model unavailable for the vector leg and is reported by `/ready`
+  and `/info`; lexical search continues.
+- **Endpoint check.** At start-up `GET /v1/models` must list every configured model of
+  that endpoint; a missing model is reported the same way. An unreachable endpoint is a
+  warning, not a failure: the service starts with the affected stages degraded.
+
+### 14.4 Keys and defaults
+
+Every key the other sections name, with its default. Sizes in characters, times in
+milliseconds unless the name says otherwise.
+
+```yaml
+server:
+  host: 0.0.0.0
+  port: 8080
+  public_url: http://localhost:8080   # used in links and OIDC redirects
+  cors_origins: []
+  log_level: info
+  log_format: json                    # or text
+
+database:
+  schema: pg_retrieve                 # the service's own schema (9.2)
+  pool_min: 1
+  pool_max: 10
+  statement_timeout_ms: 30000         # default for statements outside search
+
+auth:                                 # section 1.10
+  providers: [token]
+  groups: [static]
+  admins: []
+  group_cache_ttl: 300
+
+index:
+  defaults:                           # for the default index of a new collection (3.3)
+    chunker: markdown
+    chunker_options: {}               # section 12.4; empty means the chunker's defaults
+    embedding: null                   # a name from models.embedding; null: lexical only
+    normaliser: none                  # or physics (2)
+    lexicon: null                     # e.g. physics@latest
+    lexical_backend: auto             # auto, tsvector or pg_textsearch (6.2)
+  vector_type: halfvec                # or vector (9.2)
+
+lexical:
+  ranker: ts_rank_cd                  # or bm25 (6.2)
+  bm25: {k1: 1.2, b: 0.75, max_candidates: 20000, refresh_interval_s: 600}
+lexicon:
+  max_bytes: 1048576
+
+ingest:
+  max_chars: 20000000
+  prune_max_fraction: 0.2
+  embed_concurrency: 4                # embedding jobs per service instance (10.2)
+embed:
+  cache: true                         # vector reuse by chunk text (10.3)
+chunks:
+  history_days: 30
+changes:
+  retention_days: 30
+
+search:
+  timeout_ms: 15000
+  db_timeout_ms: 5000
+  original_weight: 2
+  lex_k: 50
+  vec_k: 50
+  fuse_k: 30
+  snippet_chars: 300
+  max_per_doc: 3
+  limit_max: 50
+  rrf: {k: 60, top_bonus: 0}
+  vec: {ef_search: 100, max_scan_tuples: 20000, exact_max: 5000}
+  expand:
+    enabled: false
+    backend: prompt                   # or qmd
+    model: null                       # a name from models.chat
+    prompt: default                   # a prompt name (14.5)
+    max_lex: 2
+    max_vec: 2
+    hyde: false
+    timeout_ms: 3000
+  rerank:
+    enabled: false
+    backend: llm                      # or cross-encoder
+    model: null                       # models.chat for llm, a local model for cross-encoder
+    prompt: default
+    max_chars: 2000
+    concurrency: 4
+    timeout_ms: 5000
+    blend: position                   # or replace
+    position_weights: [[3, 0.75], [10, 0.6], [null, 0.4]]
+  cache:                              # in-process LRU sizes (13.10)
+    query_embeddings: 10000
+    expansions: 2000
+    rerank_scores: 50000
+
+mcp:
+  path: /mcp
+  max_chars: 12000
+
+extensions:
+  enabled: []                         # entry point names of in-process packages (8)
+```
+
+- Defaults that the evaluation should be able to change per request (13.1) are the
+  request's default, not a ceiling. Ceilings are separate keys (`search.limit_max`).
+- `expand.enabled` and `rerank.enabled` default to off, because they need a model; a
+  deployment turns them on with a model name.
+
+### 14.5 Prompts
+
+The expansion and rerank prompts are text with a name and a version, shipped with the
+package as defaults and overridable by configuration:
+
+```yaml
+prompts:
+  expand_physics:
+    version: 1
+    text: |
+      ...
+```
+
+The name and version, not the text, go into caches (13.3, 13.8) and the config hash, so
+changing a prompt means changing its version. A prompt referenced by a stage but not
+defined is a start-up error.
+
+### 14.6 The config hash and `/info`
+
+- The **config hash** is the first 16 hex digits of the SHA-256 of the canonical JSON of
+  the effective configuration sections that can change results: `models` (without
+  endpoints' URLs and secrets), `index`, `lexical`, `search`, `prompts` (names and
+  versions) and `extensions`. Hosts, pools, timeouts of the database, logging and auth do
+  not enter it, so moving the service does not change the hash; `search.timeout_ms` and
+  the other search timeouts do enter it, because a timeout changes a result.
+- `/info` (11.6) returns the hash and those sections in full, secrets removed, so an
+  evaluation run records the configuration it measured, not only its hash.
+
+### 14.7 Health
+
+- `GET /health`: the process is alive. No database call; for the platform's liveness
+  probe.
+- `GET /ready`: the database answers and the migrations are current. Model endpoints do
+  not make the service unready; their state is in the body (`ok`, `degraded` with the
+  reason), so the platform keeps routing lexical search to it.
+
+### 14.8 Example files
+
+The repository keeps two example files, the only place reference values appear:
+
+- `.env.example`: the libpq variables, `MODEL_BASE_URL`, `PGR_MODEL_API_KEY` and
+  `PG_RETRIEVE_CONFIG`, with CERN values in comments (CLAUDE.md "Config").
+- `config.example.yaml`: the keys of 14.4 with the CERN choices filled in (gateway
+  endpoint, the embedding model once chosen, physics normaliser), referring to the
+  environment for URLs and secrets.
+
+The skills `probe-model-endpoint` and `check-postgres-target` read the same variable
+names. Today's `.env.example` names (`MODEL_API_KEY`, `EMBED_MODELS`, `CHAT_MODEL`) are
+replaced by these when the configuration is implemented.
+
+### 14.9 Open points
+
+1. **pydantic-settings.** Environment overrides and `_FILE` secrets are what
+   pydantic-settings provides; it is a separate package from Pydantic and needs
+   confirming as a dependency (CLAUDE.md "Keep it small"). The alternative is a small
+   loader of our own. YAML parsing uses PyYAML, already needed for frontmatter.
+2. **Fingerprint of gateway models.** The gateway does not document the revision,
+   pooling or normalisation it serves (`docs/cern-infrastructure.md`). Until it does, the
+   `repository` and `revision` of a gateway model are what the compatibility check
+   matched, recorded by hand.
+3. **Several instances.** Configuration is per instance. Whether two instances sharing a
+   database must have the same `models` and `index` sections, and how that is checked,
+   is open until a deployment runs more than one.
 
 ## Appendix A. Scientific profile and the DELPHI mapping
+
+This appendix covers the core part of the profile. It is DELPHI-specific and belongs to
+the deployment package `pg-retrieve-delphi` (8.6); it stays here as the worked example
+until that repository exists. Element types, link kinds and the mapping of results,
+references and the wiki are in appendix A of `docs/spec-knowledge.md`, for pg-retrieve-wiki.
 
 ### A.1 What the DELPHI corpus provides
 
@@ -1107,10 +2422,8 @@ Measured on 2026-11-19:
 - `md/authors.jsonl`: per document an ordered author list (name, affiliations, some
   INSPIRE, ORCID and ROR ids) and, for theses, supervisors. 183,214 author entries; 351
   documents have more than 100 authors (up to 2,446).
-- Per-document cards: `topics`, `detectors`, `data_years`.
-- References exist only as bibliography sections in the Markdown, clean for born-digital
-  documents and noisy for scans. Nothing is extracted yet.
-- The source documents contain no wikilinks; the wiki pages built from them upstream do.
+- Per-document cards: `topics`, `detectors`, `data_years`, plus measurements and limits
+  used only by pg-retrieve-wiki.
 
 ### A.2 The `scientific` profile
 
@@ -1137,12 +2450,7 @@ Measured on 2026-11-19:
     "inspire": {"from": "inspire"},
     "cds":     {"from": "cds"}
   },
-  "link_kinds": ["cites", "erratum_of", "supersedes", "see_also"],
-  "url_templates": {
-    "doi": "https://doi.org/{value}",
-    "arxiv": "https://arxiv.org/abs/{value}",
-    "inspire": "https://inspirehep.net/literature/{value}"
-  }
+  "wiki":      { ... }   // owned by pg-retrieve-wiki
 }
 ```
 
@@ -1151,9 +2459,8 @@ notes without every collaboration paper.
 
 ### A.3 DELPHI ingest mapping
 
-- The ingest CLI merges `authors.jsonl` (names in order, supervisors) and the card into
-  the metadata it posts. Affiliations and person ids are kept in the metadata as
-  delivered but are not declared fields.
-- References: once delphi-knowledge-base extracts reference lists (from INSPIRE or the
-  bibliography sections), the ingest CLI posts them as `payload` links of kind `cites`,
-  with the cited identifier as `scheme:value` when known and the raw text always.
+- The ingest CLI merges `authors.jsonl` (names in order, supervisors) and the card
+  (`topics`, `detectors`, `data_years`) into the metadata it posts. Affiliations and
+  person ids are kept in the metadata as delivered but are not declared fields.
+- With pg-retrieve-wiki enabled, it also posts results, limits, authors and references as
+  pg-retrieve-wiki specifies (carried over from `docs/spec-knowledge.md` appendix A.3).

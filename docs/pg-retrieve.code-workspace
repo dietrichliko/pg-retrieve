@@ -1,0 +1,17 @@
+{
+	"folders": [
+		{
+			"path": ".."
+		},
+		{
+			"path": "../../pg-retrieve-delphi"
+		},
+		{
+			"path": "../../pg-retrieve-mbi"
+		}
+	],
+	"settings": {
+		"ruff.importStrategy": "fromEnvironment",
+		"mypy-type-checker.importStrategy": "fromEnvironment"
+	}
+}

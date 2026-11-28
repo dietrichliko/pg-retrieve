@@ -9,6 +9,38 @@ code: every endpoint, model name, credential and feature flag is configuration. 
 service must run anywhere with PostgreSQL 17 plus pgvector and an OpenAI-compatible
 model endpoint. CERN-specific facts live in `docs/cern-infrastructure.md`.
 
+This repository is the core only and stays general. Everything else is a separate
+package, so that anyone can deploy just the hybrid search:
+
+- **Deployment packages** (separate repositories, planned): `pg-retrieve-delphi`
+  (AMALDI, the DELPHI Knowledge Base) and `pg-retrieve-mbi` (the institute information
+  system). Each holds the configuration, profiles, lexicons and its own ingestion chain
+  for one corpus, and posts through the core's ingest API as an ordinary client. Spec:
+  `docs/spec.md` section 8.6. The DELPHI parts now in this repo (`docs/corpus.md`,
+  spec appendix A, DELPHI todo items) move there.
+
+- **Core**: the hybrid search service (ingest, indexes, lexical and vector legs, fusion,
+  rerank, metadata filters, aliases, read-only MCP). Deployable and complete on its own.
+  Spec: `docs/spec.md`. This is the priority.
+- **pg-retrieve-mbi** (separate repository, scaffolded 2026-11-28): the institute's
+  papers, added by arXiv id and enriched from INSPIRE-HEP on a schedule, where a new
+  arXiv version replaces the document and is re-embedded. Own ingestion chain.
+- **Source packages** (separate repositories): generic ingestion chains configured by
+  deployment packages. `pg-retrieve-web` (planned): websites to Markdown, sitemap and
+  conditional requests, sign-in by secret, never around bot protection.
+  `pg-retrieve-inspire` (proposed): papers by INSPIRE query or id list. Spec 8.6.1.
+- **pg-retrieve-chat** (separate repository, planned): a general chat frontend and agent
+  loop that uses the service through MCP and HTTP, with sign-in, conversation storage,
+  context management and a licence-aware output guard. Corpus specifics are configuration
+  from a deployment package. AMALDI is the DELPHI deployment: `pg-retrieve-delphi` plus
+  the packages above. Notes: `docs/amaldi-agent-design-notes.md`.
+- **pg-retrieve-wiki** (separate repository, not started): typed links with attributes, document
+  elements, embeds, staleness and agent editing tools, for a wiki that quotes its
+  sources, with domain plugins such as `pg-retrieve-wiki-hep`. It owns its own schema (`wiki.*`)
+  and depends only on the core's public contract (`docs/spec.md` section 8.5); the core
+  never imports it. Design notes: `docs/pg-retrieve-wiki-design-notes.md`. Its draft spec,
+  `docs/spec-knowledge.md`, is to be carried over to that repository.
+
 ## Context
 
 - **Corpus.** 3,277 DELPHI documents (230 MB of Markdown, about 150k chunks of 900
@@ -27,8 +59,8 @@ model endpoint. CERN-specific facts live in `docs/cern-infrastructure.md`.
   `docs/cern-ml-helpdesk-discussion-points.md`. Its outcomes section is the reason for
   the pluggable model backends below.
 - **Consumers.**
-  - The prototype UI: a small JS Markdown viewer with chat.
-  - The agent loop.
+  - The prototype UI: a small JS Markdown viewer with chat. Later `pg-retrieve-chat`,
+    with its agent loop, as a client of the service.
   - Other agents via MCP.
   - The source-code MCP (delphi-pam-mcp) stays a separate service. Do not merge it in.
 
@@ -134,13 +166,13 @@ model endpoint. CERN-specific facts live in `docs/cern-infrastructure.md`.
   from the request over HTTP; stdio is a client of the HTTP service). Supports finding
   and agentic reading: `list_collections`, `search`, `list_documents`, `outline`,
   `get_document` (bounded line, section or page ranges with a `next` selector),
-  `get_chunk` (with neighbours), `get_links`, `linked_from`, and
-  documents as resources. Page links in Markdown are extracted on every write and can be
-  checked per collection. Where the principal and
-  token have `write`, also `put_document`, `patch_section` and `delete_document`, with a
-  version check and recorded provenance. No special collection kinds: roles decide. Server
-  instructions tell agents to read outlines first, write separate lex and vec queries,
-  and cite with doc id plus lines, section or pages. Spec: `docs/spec.md` section 4.
+  `get_chunk` (with neighbours), and documents as resources. Read-only in the core. No
+  special collection kinds: roles decide. Server instructions tell agents to read
+  outlines first, write separate lex and vec queries, and cite with doc id plus lines,
+  section or pages. Spec: `docs/spec.md` section 4.
+  pg-retrieve-wiki adds the write tools, element and link tools and embed rendering. The core
+  provides single-document write and delete with a version check in the library and HTTP
+  API (`docs/spec.md` section 8.5), not over MCP.
 - **Ingest CLI.** An API client: chunks with the shared chunker, embeds locally when a
   GPU is present, and posts batches with vectors; otherwise posts text and the server
   embeds. Idempotent and keyed on content hash. Needs `write` on the target
@@ -198,12 +230,16 @@ model endpoint. CERN-specific facts live in `docs/cern-infrastructure.md`.
 
 ## Docs and skills
 
-- `docs/spec.md` — the design spec. Sections 1 (collections and access control),
-  2 (lexical normaliser), 3 (indexes), 4 (MCP server), 5 (document elements, a
-  placeholder for figures, tables and equations), 6 (lexical backends, including
-  BM25 in SQL) and 7 (metadata, aliases and links, with domain specifics in profiles;
-  appendix A is the scientific profile) are written; the other sections come
-  before their components.
+- `docs/spec.md` — the core spec. Sections 1 (collections and access control),
+  2 (lexical normaliser), 3 (indexes), 4 (MCP server, read-only), 5 (figures, tables and
+  equations in the chunker), 6 (lexical backends, including BM25 in SQL), 7 (metadata,
+  profiles and aliases; appendix A is the scientific profile) and 8 (extensions and
+  hook points), 9 (documents and chunks), 10 (ingest), 11 (HTTP API), 12
+  (chunker), 13 (search pipeline) and 14 (configuration) are written.
+- `docs/spec-knowledge.md` — draft spec of the wiki layer (agent writes, elements, typed
+  links, embeds, per-reader link status, DELPHI mapping). Moved out of scope on
+  2026-11-27: it belongs to the pg-retrieve-wiki repository and is kept here only until carried
+  over. Where it says "extension", read pg-retrieve-wiki.
 - `docs/cern-infrastructure.md` — verified facts about DBOD, the AI gateway and
   ml.cern.ch, with dates. Update it when re-checked.
 - `docs/prior-art.md` — what qmd and its relatives actually do.
@@ -212,6 +248,11 @@ model endpoint. CERN-specific facts live in `docs/cern-infrastructure.md`.
 - `docs/cern-ml-helpdesk-discussion-points.md` — the questions put to the CERN ML help
   desk and the outcomes.
 - `docs/ALTERNATIVES.md` — survey of qmd alternatives.
+- `docs/amaldi-agent-design-notes.md` — planning notes for the AMALDI chat agent
+  (frontend, agent loop, licensing guard, public site), mapped to what lands in the core
+  and in `pg-retrieve-delphi`. Not a spec, and mostly outside this repository.
+- `docs/pg-retrieve-wiki-design-notes.md` — planning notes for pg-retrieve-wiki, mapped against the draft
+  knowledge spec, with open questions. Not a spec.
 - `.claude/skills/probe-model-endpoint` — check an OpenAI-compatible endpoint: models,
   embedding dimension, chat latency.
 - `.claude/skills/check-postgres-target` — check a PostgreSQL instance: version,
@@ -219,7 +260,8 @@ model endpoint. CERN-specific facts live in `docs/cern-infrastructure.md`.
 
 ## Todo
 
-Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.md`.
+Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.md`
+(pg-retrieve-wiki decisions go to the pg-retrieve-wiki repository).
 
 - **Embedding model.** Candidates: `embeddinggemma-300m` on the gateway (multilingual,
   dimension to measure) and Qwen3-Embedding run by us on a T4 at ml.cern.ch.
@@ -235,9 +277,19 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
 - **Ingest source.** For DELPHI it is the EOS tree described in `docs/corpus.md`
   (Markdown with frontmatter, plus a card JSON per document). Decide how the ingest CLI
   on PaaS reaches it: an EOS mount, a copy, or an upload.
+- **Rights state.** Ask the delphi-knowledge-base repository to write a per-document
+  `rights` (`cc-by`, `cc0`, `publisher`, `unknown`) into the frontmatter, looked up from
+  the INSPIRE record. The service never calls INSPIRE; `pg-retrieve-delphi` passes the
+  field through and search returns it with `fields` (`docs/spec.md` 11.3). Check first
+  what INSPIRE returns for DELPHI records.
 - **Page markers.** Agree with the delphi-knowledge-base repository on the page marker
   format (its backlog plans `page_break_placeholder`), or implement the Docling JSON
   fallback in the ingest.
 - **References.** Ask the delphi-knowledge-base repository to extract reference lists
   (from INSPIRE or the bibliography sections) and resolve them to identifiers, posted
-  as payload links (`docs/spec.md` section 7.5, appendix A.3).
+  as payload links for pg-retrieve-wiki (`docs/spec-knowledge.md` section 5, appendix A.3).
+- **Results and the wiki.** Ask the delphi-knowledge-base repository for a stable
+  `variant` on card measurements that share quantity and energy (2,018 of 15,112), and
+  to convert wiki pages from copied values to embeds (`![[...]]{.quotes ...}`), checked
+  with `/collections/{c}/check` in its CI (`docs/spec-knowledge.md` sections 4, 6,
+  appendix A.3). pg-retrieve-wiki; not blocking the core.
