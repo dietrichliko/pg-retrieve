@@ -65,17 +65,25 @@ service can be deployed as plain hybrid search.
 Chosen by config (`auth.providers`, several may be active; the first that accepts the
 request wins).
 
-- **`token`** (always available). Bearer tokens issued by pg-retrieve. A token is a
-  random 256-bit secret shown once at creation; the database stores only a SHA-256 hash,
+Both kinds of credential arrive as `Authorization: Bearer ...` and are told apart by
+form: a pg-retrieve token starts with `pgr_`, a JWT has three dot-separated parts.
+
+- **`token`** (always available). Bearer tokens issued by pg-retrieve, for agents,
+  scripts and ingestion jobs. A token is `pgr_` followed by a random 256-bit secret,
+  shown once at creation; the database stores only a SHA-256 hash,
   the owning principal, a label, creation and expiry time, last use, and an optional
   restriction to a role ceiling and collection pattern (so a user can mint a read-only
   token for one collection to hand to an agent). Tokens act as the owning principal,
   never with more rights than the principal has at request time.
-- **`oidc`**. Validates a JWT from a configured issuer (discovery URL, audience,
-  JWKS cached). CERN SSO and Authentik are both OIDC, so one provider covers them.
-  The principal is created on first sight (`subject` = issuer-qualified `sub`). Claims
-  used for name and email are configurable. Group claims are read by the group
-  provider below.
+- **`oidc`**. Validates a JWT (signature, issuer, audience, expiry) from one of the
+  configured issuers (`auth.issuers`, each with a name, discovery URL, audience and JWKS
+  cached), for people signed in through a UI. Several issuers may be active
+  at once; each is configured on its own, including where its users' groups come from
+  (1.4). CERN SSO (Keycloak) and Authentik are both OIDC, so one provider covers them.
+  The principal is created on first sight with `subject` = `<issuer name>:<sub>`, so the
+  same person signing in through two issuers is two principals; there is no account
+  linking. Claims used for name, email and the user name for group lookups are
+  configurable per issuer.
 - **`header`** (optional, for deployments behind a trusted proxy that authenticates,
   such as an OpenShift OAuth proxy). Trusts a configured header for the subject. Off by
   default and refused unless the proxy's network is the only route.
@@ -86,23 +94,52 @@ in a separate package.
 
 ### 1.4 Group providers
 
-Chosen by config (`auth.groups`, several may be active; memberships are unioned).
+Group sources are configured per issuer (`auth.issuers.<name>.groups`), so that tokens
+from CERN SSO bring CERN e-groups and tokens from an Authentik instance bring its groups,
+in one service or in two. Memberships from all sources of a principal are unioned. Group
+names are prefixed per source (`egroup:delphi-members`, `authentik:mbi-staff`,
+`local:admins`) so that sources cannot collide.
 
-- **`static`**: a mapping in config or a YAML file: group name to list of subjects.
-  Enough for standalone use.
-- **`claim`**: groups from a claim of the OIDC token (configurable claim path and name
-  prefix). This covers CERN SSO, which puts e-group roles into the token, and Authentik.
-- **`egroups`**, **`authentik`**: lookups against the respective APIs for memberships
-  that are not in the token. Separate packages or later work; the interface is
-  `groups(principal) -> set[str]`.
+Built-in sources:
 
-Memberships are cached per principal with a TTL (`auth.group_cache_ttl`, default 300 s).
-Revoking a grant takes effect immediately; losing a group membership takes effect after
-the TTL. A principal can be in groups from several providers at once.
+| Source | Where memberships come from | When they are known |
+|---|---|---|
+| `static` | a mapping in the configuration or a YAML file, or the `group_members` table (1.7) | always |
+| `claim` | a claim of the OIDC token (path and prefix configurable): `groups` from Authentik, `cern_roles` from CERN SSO | at each OIDC sign-in |
+| `ldap` | a directory looked up by user name: the groups the user is a member of, under a base DN, optionally with nested groups | at any time |
+| `authentik` | the Authentik API, looked up by user name with a service token | at any time |
+
+- **CERN e-groups** are reached with `ldap` configured for CERN's directory, or with
+  `claim` on `cern_roles` when the application portal maps roles to e-groups. `ldap` is
+  preferred: any e-group can be granted without defining a role first. The core has no
+  e-group code; CERN values are configuration (CLAUDE.md). How CERN's directory exposes
+  e-groups and nested membership is to be verified (`docs/cern-infrastructure.md`).
+- **Authentik groups** arrive with `claim` on `groups`, and with `authentik` for requests
+  without an OIDC token.
+- Further sources implement `groups(principal) -> set[str]` and register under the entry
+  point `pg_retrieve.group_sources`.
+
+**Requests with a pg-retrieve token.** An agent or an ingestion job authenticates with a
+token (1.3), which carries no OIDC claims. Its groups are therefore:
+
+- from lookup sources (`ldap`, `authentik`, `static`), current within the cache TTL;
+- from `claim` sources, the memberships recorded at the principal's last OIDC sign-in,
+  but only while that sign-in is younger than `auth.claim_max_age` (default 7 days).
+  After that the claim groups lapse until the user signs in again, so a membership
+  removed at the identity provider stops working for tokens within that time at most.
+
+`GET /me` shows each membership with its source and when it was last confirmed.
+
+**Caching and failures.** Lookups are cached per principal for `auth.group_cache_ttl`
+(default 300 s). If a lookup source fails, its last result is used while younger than
+`auth.lookup_stale_max` (default 1 day); after that the source contributes no groups
+(fail closed) and the failure is logged and shown on `/ready`. Revoking a grant takes
+effect immediately; losing a membership takes effect after the cache TTL for lookup
+sources, or after `claim_max_age` for claim sources seen only through tokens.
 
 ### 1.5 Enforcement
 
-- Every request resolves a principal (or anonymous) and its effective role per
+- Every request resolves a principal and its effective role per
   collection once, then the core API takes the readable collection set as an argument.
   The search SQL filters on that set before ranking, in the same place as the metadata
   filters, so hidden collections never influence scores, counts or facets.
@@ -174,7 +211,9 @@ collection, object id, outcome. Reads are not audited. Retention is configurable
 ### 1.9 Data model (auth part)
 
 ```
-principals(id, subject UNIQUE, display_name, email, created_at, disabled)
+principals(id, subject UNIQUE, issuer NULL, display_name, email, created_at, disabled)
+principal_groups(principal_id, group_name, source, confirmed_at,
+                 PRIMARY KEY (principal_id, group_name, source))  -- 1.4
 tokens(id, principal_id, hash UNIQUE, label, created_at, expires_at, last_used_at,
        role_ceiling, collection_pattern, revoked_at)
 group_members(group_name, principal_id)            -- static provider only
@@ -195,20 +234,40 @@ document belongs to exactly one collection and appears in every index of it.
 
 ### 1.10 Configuration
 
+Values here are examples for two deployments; none is a default in code (14).
+
 ```
 auth:
   providers: [token, oidc]          # order matters
-  oidc:
-    issuer: https://auth.cern.ch/auth/realms/cern
-    audience: pg-retrieve
-    name_claim: name
-    email_claim: email
-  groups: [claim, static]
-  claim:
-    path: cern_roles                # or "groups" for Authentik
-    prefix: "egroup:"
+  issuers:
+    cern:                           # CERN SSO, a Keycloak realm
+      discovery: https://auth.cern.ch/auth/realms/cern/.well-known/openid-configuration
+      audience: pg-retrieve
+      name_claim: name
+      email_claim: email
+      username_claim: cern_upn
+      groups:
+        - source: ldap
+          url: ldaps://xldap.cern.ch
+          base_dn: OU=e-groups,OU=Workgroups,DC=cern,DC=ch
+          prefix: "egroup:"
+          nested: true
+    mbi:                            # the institute's Authentik
+      discovery: https://auth.example.org/application/o/pg-retrieve/.well-known/openid-configuration
+      audience: pg-retrieve
+      username_claim: preferred_username
+      groups:
+        - source: claim
+          path: groups
+          prefix: "authentik:"
+        - source: authentik
+          url: https://auth.example.org
+          token_secret: PGR_AUTHENTIK_TOKEN
+          prefix: "authentik:"
   static_file: /etc/pg-retrieve/groups.yml
   group_cache_ttl: 300
+  claim_max_age: 604800             # 7 days, in seconds
+  lookup_stale_max: 86400
   admins: ["egroup:delphi-kb-admins", "local:admin"]
 ```
 
@@ -217,7 +276,14 @@ auth:
 Decided here, change if wrong:
 
 - One `oidc` provider for both CERN SSO and Authentik, rather than one plugin each.
-  E-groups arrive as token claims; an API-based e-groups provider is later work.
+- Several issuers per service, each with its own group sources; no account linking
+  (decided 2026-11-28). CERN uses its Keycloak SSO with e-groups, MBI most likely its own
+  Authentik with Authentik groups.
+- E-groups through a generic `ldap` source configured for CERN's directory, not through
+  CERN-specific code; Authentik groups through the token claim and the Authentik API
+  (decided 2026-11-28).
+- Claim groups recorded at sign-in carry over to token requests for at most
+  `auth.claim_max_age` (proposed 2026-11-28).
 - Grants on name prefixes (`delphi/*`) instead of a separate tenant object. An
   experiment is a prefix plus a group.
 - 404 for hidden collections.
@@ -1016,16 +1082,36 @@ Not yet specified, and needed before pg-retrieve-wiki can be built (8.8).
 
 ### 8.6 Companion packages and deployment packages
 
-Besides pg-retrieve-wiki (8.1 to 8.5), two more kinds of package build on the core:
+Besides pg-retrieve-wiki (8.1 to 8.5), more kinds of package build on the core:
 
-- **`pg-retrieve-chat`** (planned): a general chat frontend and agent loop. It handles
-  sign-in through an OIDC proxy, conversation storage, a streaming UI with Markdown,
-  LaTeX, visible tool calls and clickable citations, the agent loop, deterministic
-  context clearing with stubs and pinning, and an output guard that limits verbatim
-  quotation of restricted sources by the licence metadata of each hit. It reaches the
-  service as an ordinary MCP and HTTP client, and everything corpus-specific (collection
-  descriptions, system prompt, licence policy, branding) is configuration supplied by a
-  deployment package. It never needs the in-process hooks.
+- **`pg-retrieve-agent`** (planned): the general agent loop. It holds the tools (over the
+  core's MCP and HTTP interfaces), deterministic context clearing with stubs and
+  pinning, conversation state, and an output guard that limits verbatim quotation of
+  restricted sources by the `rights` of each hit. It offers two interfaces, both with a
+  bearer token:
+  - an **OpenAI-compatible API** (`/v1/models`, `/v1/chat/completions` with streaming),
+    where each agent configuration is a model (for example `amaldi`). Any client can use
+    it: Open WebUI, LibreChat, editor plugins, scripts, and the evaluation. Tool steps go
+    out as reasoning text, citations as Markdown links in the answer;
+  - a **native event stream** for `pg-retrieve-chat`, with typed events for tool calls,
+    citations (document, pages, chunk ids), pins and the guard's interventions.
+
+  Conversations are kept by the agent, keyed by a conversation id, because pins need
+  server state; a client of the stateless OpenAI API that sends no id gets the history
+  it sends, with older turns reduced to stubs by the same rules. The guard and the
+  access checks therefore apply whichever client is used. Everything corpus-specific
+  (collection descriptions, system prompt, guard policy) is configuration from a
+  deployment package.
+- **`pg-retrieve-chat`** (planned): the general chat UI. It signs the user in through
+  OIDC, lists conversations, and shows answers streamed from the agent's native
+  interface, with Markdown, LaTeX, visible tool steps and clickable citations. It has no
+  agent logic and no access to the core except through the agent. Branding is
+  configuration.
+- **Identity through the chain.** The agent never has identities of its own. It accepts
+  the bearer token the client sent (a pg-retrieve token or a JWT from a configured
+  issuer, 1.3) and passes the same token on to the core, so the core applies the user's
+  own rights. A JWT passed on must name pg-retrieve as an audience, and the UI refreshes
+  it for long sessions. Neither package needs the in-process hooks.
 - **Source packages**: generic ingestion chains for one kind of source, configured by a
   deployment package (8.6.1).
 - **Deployment packages**, below.
@@ -1040,7 +1126,7 @@ core code:
 | `pg-retrieve-mbi` | the institute information system: papers, the institute website, internal sites | scaffolded (papers) |
 
 AMALDI is the name of the DELPHI deployment as a whole: `pg-retrieve-delphi` configuring
-pg-retrieve, pg-retrieve-wiki and pg-retrieve-chat.
+pg-retrieve, pg-retrieve-wiki, pg-retrieve-agent and pg-retrieve-chat.
 
 A deployment package contains:
 
@@ -1114,9 +1200,13 @@ current.
   the core can be deployed as plain hybrid search.
 - Typed links with attributes, elements and embeds are stored in pg-retrieve-wiki's schema, not in
   core tables. Access is checked per reader by pg-retrieve-wiki through the core's access rules.
-- The chat frontend and agent loop are a general package, `pg-retrieve-chat`, configured
-  by deployment packages; they are not part of the core and not DELPHI-specific (decided
-  2026-11-27). The packages are named `pg-retrieve-<role>`.
+- The chat frontend and agent loop are general packages configured by deployment
+  packages; they are not part of the core and not DELPHI-specific (decided 2026-11-27).
+  The packages are named `pg-retrieve-<role>`.
+- The agent loop and the UI are two packages, `pg-retrieve-agent` with an
+  OpenAI-compatible API and a native event stream, and `pg-retrieve-chat` as the UI
+  (decided 2026-11-29). The agent passes the caller's own token to the core; there is no
+  token exchange and no trusted identity header between them.
 - Corpus-specific configuration, profiles, lexicons and ingestion chains live in
   deployment packages (`pg-retrieve-delphi`, `pg-retrieve-mbi`), not in the core (decided
   2026-11-27).

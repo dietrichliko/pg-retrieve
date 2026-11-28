@@ -1,10 +1,11 @@
 # AMALDI chat agent: design notes
 
 Status: planning notes from the discussion of 2026-11-27. Not a spec, and mostly **not
-part of the core**: the chat frontend, the agent loop and the output guard belong to the
-general package `pg-retrieve-chat`, configured for DELPHI by `pg-retrieve-delphi`; only
-the public site is DELPHI-specific. Where the text below says "AMALDI application" or
-"agent loop", read `pg-retrieve-chat`. They are kept here until that repository exists,
+part of the core**: the agent loop and the output guard belong to the general package
+`pg-retrieve-agent`, the chat frontend to `pg-retrieve-chat` (split on 2026-11-29, spec
+8.6), both configured for DELPHI by `pg-retrieve-delphi`; only the public site is
+DELPHI-specific. Where the text below says "agent loop", read `pg-retrieve-agent`; where
+it says "frontend" or "AMALDI application", read `pg-retrieve-chat`. They are kept here until that repository exists,
 because they set requirements on the core and on `pg-retrieve-delphi` (`docs/spec.md`
 section 8.6). Section 1 says which requirement lands where.
 
