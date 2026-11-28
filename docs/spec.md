@@ -4,8 +4,8 @@ Status: in progress. This is the core: the hybrid search service, deployable on 
 Sections written so far: collections and access control (1), the lexical normaliser (2),
 indexes (3), MCP server (4), figures, tables and equations in the chunker (5), lexical
 backends (6), metadata, profiles and aliases (7), extensions and companion packages (8),
-documents and chunks (9), ingest (10), the HTTP API (11) and the chunker (12), with the
-scientific profile in appendix A. Still to write: the search pipeline and configuration.
+documents and chunks (9), ingest (10), the HTTP API (11), the chunker (12) and the search
+pipeline (13), with the scientific profile in appendix A. Still to write: configuration.
 Each component gets its section here before implementation.
 
 The wiki layer (typed links with attributes, document elements, embeds, agent editing
@@ -578,6 +578,10 @@ with example values (qmd's `metadata` discovery). No parameters.
 | `mode` | enum | `lex`, `vec`, `hybrid` (default) |
 | `rerank` | bool | default from config |
 | `limit` | int | default 10, max 50 |
+| `max_per_doc` | int | default 3 (13.9) |
+
+The evaluation switches of 13.1 (`expand`, `expand_hits`, `lex_ranker`, `explain`) are
+accepted too; the tool description says to leave them unset.
 
 At least one of `query`, `lex`, `vec` is required. Each hit returns the chunk id, document
 id, title, collection, heading path, line range, page range, a snippet, and the score
@@ -788,7 +792,7 @@ approximate by design: BM25 is insensitive to small drift in `df`, `N` and `avgd
 5. Order by score, return the top `n` for fusion.
 
 Phrases and exclusions in the lexical query are constraints on the candidate set, not
-part of the score; their syntax belongs to the search pipeline section.
+part of the score; their syntax is in 13.3.
 
 Known limits of the tsvector representation: at most 256 positions per lexeme, positions
 capped at 16383, and 1 MB per tsvector. With chunks of about 900 tokens none of these is
@@ -1165,8 +1169,8 @@ Found in the review of 2026-11-27. Each needs a decision and a place in the spec
 
 The scenario walk-through behind items 8 to 13 is in `docs/design-review-2026-11-27.md`.
 
-Resolved on 2026-11-28 by sections 9 to 11: items 1 (10.2), 2 and 3 (11.5), 4 (10.6), 8
-(11.3), 9 (11.4) and 10 (10.5). Still open: 5, 6, 7, 12 and 13.
+Resolved on 2026-11-28 by sections 9 to 11 and 13: items 1 (10.2), 2 and 3 (11.5), 4
+(10.6), 6 (13.7), 8 (11.3), 9 (11.4) and 10 (10.5). Still open: 5, 7, 12 and 13.
 
 ### 8.9 The wiki write path (decided 2026-11-28)
 
@@ -1537,7 +1541,8 @@ Each hit carries the fields of 4.6 and 4.4, the score components (`bm25`, `vecto
 `rrf`, `rerank`) and the requested `fields`. The response states the index used, whether
 expansion and reranking ran, which legs ran, and the time each stage took. The same two
 parameters are added to the MCP `search` and `get_chunk` tools. A request may switch each
-stage (`mode`, `rerank`, `expand`), which is what the evaluation uses (CLAUDE.md).
+stage (`mode`, `expand`, `expand_hits`, `rerank`, `lex_ranker`, 13.1), which is what the
+evaluation uses (CLAUDE.md). The pipeline behind it is section 13.
 
 ### 11.4 Chunks and stale ids
 
@@ -1940,6 +1945,204 @@ which were measured on the whole corpus with other definitions; 5.1 is not chang
 **Other.** 95 code blocks, median 218 characters, 7 longer than 4,800 (author lists);
 6,557 display-math lines; 155 of 172 documents in English, the rest French, German,
 Italian and Spanish.
+
+## 13. Search pipeline
+
+### 13.1 Purpose and stages
+
+How a `search` request (4.4, 11.3) becomes a ranked list of chunks. Written 2026-11-28;
+everything here is proposed until the open points (13.11) are settled. The stages, each
+switchable per request so the evaluation can compare them (CLAUDE.md):
+
+1. **Scope** (13.2): the readable collections, their indexes, the filters.
+2. **Query plan** (13.3): the original query plus expanded or agent-supplied `lex` and
+   `vec` queries.
+3. **Legs** (13.4, 13.5): one ranked list per query, leg and index.
+4. **Fusion** (13.6): Reciprocal Rank Fusion of all lists.
+5. **Hit expansion** (13.7): optional, by a package hook.
+6. **Rerank** (13.8): optional, of the fused top candidates.
+7. **Results** (13.9): limits per document, snippets, fields, score components.
+
+| Switch | Values | Default |
+|---|---|---|
+| `mode` | `lex`, `vec`, `hybrid` | `hybrid` |
+| `expand` | true, false | `search.expand.enabled` |
+| `rerank` | true, false | `search.rerank.enabled` |
+| `expand_hits` | true, false | false |
+| `lex_ranker` | `ts_rank_cd`, `bm25` | `lexical.ranker` (6.2) |
+| `explain` | true, false | false: when true, every hit also reports its rank in each list |
+
+### 13.2 Scope
+
+- **Collections.** The request's `collections` (names or prefixes) intersected with the
+  readable ones (1.5); none given means all readable. A named collection that is not
+  readable behaves as nonexistent.
+- **Indexes.** Each collection answers with its default index, or with the index named in
+  the request, which every named collection must have in status `ready` (3.3).
+- **Current versions only.** Every leg reads chunks through `document_index_state`, so
+  only the version currently served in that index is searched (9.3), never the chunks of
+  a version still being built or already replaced.
+- **Filters.** The metadata filters (7.3) and `alias` filters (7.5) become one predicate
+  on `documents`, applied inside each leg's statement before ranking, never after.
+
+### 13.3 Query plan
+
+The plan is the list of queries each leg runs. Every query carries a weight for fusion.
+
+- **Agent queries.** When `lex` or `vec` is given, there is no expansion. `lex` queries go
+  to the lexical leg, `vec` queries and `hyde` to the vector leg, each with weight 1. A
+  `query` given as well goes to both legs as the original.
+- **Human queries.** When only `query` is given, it always goes to both legs with weight
+  `search.original_weight` (default 2, as in qmd). If expansion is on, the expansion
+  backend adds up to `search.expand.max_lex` (default 2) lexical and
+  `search.expand.max_vec` (default 2) vector queries, and a `hyde` passage when
+  `search.expand.hyde` is on (default off, CLAUDE.md), each with weight 1.
+- **Expansion backends.** `prompt` (a small chat model with instructions; the prompt text
+  is configuration with a version) or `qmd` (the query-expansion model, local or served).
+  Both return typed lines, `lex: ...`, `vec: ...`, `hyde: ...`, parsed the same way;
+  unknown lines are ignored. Results are cached by backend, model, prompt version and
+  query. A timeout (`search.expand.timeout_ms`, default 3000) or a parse failure falls
+  back to the original query alone, and the response says `expansion: failed`.
+- **Limits.** At most 4 `lex` and 4 `vec` queries, each at most 1,000 characters; more is
+  a 422 error.
+- **Lexical syntax.** In a lexical query, text in double quotes is a phrase, and a term
+  with a leading `-` is excluded. Phrases and exclusions restrict the candidates
+  (`tsv @@`) without adding to the score (6.4); the remaining terms are ORed and scored.
+  The normaliser of the index (2) runs on every term and phrase.
+- **Vector queries** are embedded with the model's query prefix (CLAUDE.md "Task
+  prompts"), once per distinct embedding fingerprint among the indexes in scope. Query
+  embeddings are cached by fingerprint and text.
+
+### 13.4 Lexical leg
+
+One ranked list per lexical query and index.
+
+- `tsvector` storage: the candidate set and score of 6.4 for `bm25`, or `ts_rank_cd` over
+  the same candidates, in one statement with the collection, version and filter
+  predicates. `pg_textsearch` storage: the extension's own operator and score, with the
+  same predicates.
+- Each list holds the top `search.lex_k` chunks (default 50).
+- The lexical score is reported with the name of the ranker that produced it. Scores of
+  different indexes are not comparable and are never compared; fusion uses ranks only.
+
+### 13.5 Vector leg
+
+One ranked list per vector query and index.
+
+- The query vector is compared with `<=>` (cosine distance) on the index's vector table
+  (9.2), and the score reported is the similarity `1 − distance`.
+- **Approximate search.** The HNSW index with `hnsw.ef_search` = `search.vec.ef_search`
+  (default 100). Because the version and any filter restrict the rows, the iterative scan
+  is always on: `hnsw.iterative_scan = relaxed_order` with `hnsw.max_scan_tuples` =
+  `search.vec.max_scan_tuples` (default 20,000). Relaxed order means the outer statement
+  sorts the found rows again by exact distance.
+- **Exact search.** When a filter is selective, an exact scan over the filtered chunks is
+  both faster and complete. If the filter matches at most `search.vec.exact_max`
+  chunks (default 5,000, estimated from the documents matched times their chunk counts),
+  the leg skips HNSW and orders the filtered chunks by exact distance.
+- Each list holds the top `search.vec_k` chunks (default 50). A list that comes back
+  shorter than asked because the scan limit was reached is marked in the response.
+
+### 13.6 Fusion
+
+Reciprocal Rank Fusion over all lists of 13.4 and 13.5:
+
+```
+rrf(c) = Σ over lists l containing c   w_l / (k + rank_l(c))
+```
+
+- `k` is `search.rrf.k` (default 60); `w_l` is the weight of the list's query (13.3);
+  ranks start at 1.
+- Lists of different indexes and models fuse on ranks alone, so a search over
+  collections with different embedding models is well defined.
+- With `mode` `lex` or `vec`, only that leg's lists are fused, so the result still
+  carries an `rrf` score and is ordered the same way as a hybrid result.
+- qmd adds a small bonus for top-ranked hits; here it is the option
+  `search.rrf.top_bonus` (default 0, off) until the evaluation shows it helps.
+- Ties are broken by the better best rank in any list, then by chunk id, so the same
+  request on the same data gives the same order.
+- The top `search.fuse_k` (default 30) fused chunks go on to the next stages.
+
+### 13.7 Hit expansion
+
+When the request sets `expand_hits` and a package provides the hook (8.3), the fused
+candidates are passed to `expand_hits(hits, reader)` after fusion. Added chunks carry
+`rrf` 0, the component `expanded_from` (the hit that led to them) and enter reranking
+like the others. Without reranking they follow the fused hits. This resolves 8.8 item 6:
+a per-request switch and its own score component.
+
+### 13.8 Rerank
+
+Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"):
+
+- **Input.** The rerank query is the original `query`; if there is none, the first `vec`
+  query, else the first `lex` query. Each candidate is passed as its context line (title
+  and heading path, 12.8) and its text, cut to `search.rerank.max_chars` (default 2,000)
+  at a sentence end.
+- **`llm` backend.** A small chat model is asked whether the passage answers the query,
+  with a one-word answer. With `top_logprobs`, the score is `p(yes) / (p(yes) + p(no))`;
+  without, the model is asked for a number from 0 to 10, parsed and divided by 10. The
+  prompt is configuration with a version.
+- **`cross-encoder` backend.** A local Qwen3-Reranker, scored with its yes/no logits in
+  the same way. Never required on the search service.
+- **Calls** run in parallel up to `search.rerank.concurrency` (default 4). Scores are
+  cached by backend, model, prompt version, query and chunk id.
+- **Failure.** If any candidate is not scored within `search.rerank.timeout_ms` (default
+  5,000) or cannot be parsed, the whole result keeps the fused order and the response
+  says `rerank: failed` or `partial`, with the scores that did arrive reported. A
+  partial rerank never reorders.
+- **Blend.** The final score mixes the rerank score with the fused position, so the top
+  retrieval hits keep influence, as in qmd:
+  `final = (1 − β) · rerank + β · rrf / rrf_max`, with β 0.75 for fused ranks 1 to 3, 0.6
+  for 4 to 10 and 0.4 below (option `search.rerank.position_weights`). With the option
+  `search.rerank.blend` = `replace`, the rerank score alone orders. qmd's exact weights
+  were not verified (`docs/prior-art.md`); these are ours.
+
+### 13.9 Results
+
+- **Per document.** At most `max_per_doc` hits from one document (request parameter,
+  default 3), so one long thesis does not fill the list; the next document's hits move
+  up. Hits from adjacent, overlapping chunks of one document both count.
+- **Limit.** `limit` hits (default 10, at most 50), in final order.
+- **Snippet.** With `text: snippet`, up to `search.snippet_chars` (default 300) of the
+  chunk, centred on the first occurrence of a lexical query term or phrase (compared
+  case-insensitively on the raw text), or the chunk start when none occurs; cut at word
+  boundaries, with the line range of the snippet. With `text: full`, the whole chunk text.
+- **Fields of a hit.** Those of 4.4 and 4.6, the requested `fields` (11.3), and the score
+  components: `lex` (with `lex_ranker`), `vector`, `rrf`, `rerank`, `final`, and with
+  `explain` the rank in each list.
+- **Response.** Besides the hits: for each collection the index used with its
+  fingerprint; the queries that ran per leg, expanded ones included, so the evaluation
+  sees what was searched; the status of expansion, hit expansion and rerank (`off`,
+  `ok`, `partial`, `failed`); whether a vector list was cut short (13.5); the time each
+  stage took; and the time of the lexical statistics used by `bm25` (6.5).
+
+### 13.10 Limits and caches
+
+- **Time.** The whole request is bounded by `search.timeout_ms` (default 15,000). Model
+  stages have their own timeouts and fall back as above, so a slow endpoint degrades
+  the result instead of failing it. The database legs have a statement timeout of
+  `search.db_timeout_ms` (default 5,000); a leg that times out fails the request with
+  503, since a result without it would be misleading.
+- **Caches.** Query embeddings, expansions and rerank scores are cached in process (LRU,
+  sizes in configuration), which keeps the service free of local state that matters. A
+  shared cache in the database is a later option if several replicas repeat the same
+  queries.
+- **Targets.** Without expansion and rerank, a median below 300 ms on the reference
+  instance for the DELPHI corpus; with them, the model endpoint's latency dominates.
+  Measured before defaults are fixed, not guaranteed by design.
+
+### 13.11 Open points
+
+1. **Weights and sizes.** `k` 60, the original weight 2, `lex_k`, `vec_k` 50 and `fuse_k`
+   30 follow qmd; the evaluation sets them.
+2. **Rerank prompt and blend.** The prompt, the 0 to 10 fallback and the position
+   weights need the gateway test of `top_logprobs` (CLAUDE.md todo) and the evaluation.
+3. **Exact search threshold.** `search.vec.exact_max` is a guess; measure exact against
+   HNSW latency on the reference instance.
+4. **`max_per_doc`.** 3 is a guess; agents reading outlines may prefer 1 with more
+   documents.
+5. **Shared caches** across replicas, if the deployment runs more than one.
 
 ## Appendix A. Scientific profile and the DELPHI mapping
 
