@@ -11,7 +11,8 @@ node-llama-cpp. Active and widely used.
 
 Pipeline:
 
-- **Chunking.** About 900 tokens with 15% overlap. Break points are scored, preferring
+- **Chunking.** About 900 tokens with 15% overlap, counted as characters (900 × 3 =
+  2,700) in the DELPHI indexes, not with the tokenizer (spec 12.11). Break points are scored, preferring
   headings, code fences, horizontal rules and paragraph boundaries. Never breaks inside
   a code block. Optional tree-sitter chunking for source code (not needed here).
 - **Query expansion.** A fine-tuned 1.7B model emits typed sub-queries: `lex` goes to

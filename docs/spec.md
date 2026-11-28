@@ -1685,9 +1685,9 @@ as paragraph text. Blocks:
 
 ### 12.4 Sizes and options
 
-Sizes are counted in characters, not tokens. The default target is 3,600 characters,
-about 900 tokens at four characters per token, which is what qmd's 900 tokens amount to.
-Characters keep the chunker independent of any tokenizer, so indexes with different
+Sizes are counted in characters, not tokens. The default target is 3,000 characters,
+about 900 tokens at the 3.4 characters per token measured on the DELPHI corpus with both
+candidate tokenizers (12.11); qmd itself cut at 2,700 characters. Characters keep the chunker independent of any tokenizer, so indexes with different
 embedding models can share chunk boundaries (3.6) and a worker needs no model to chunk.
 The cost is that the token count varies with the text: scanned and formula-heavy text
 has fewer characters per token. 12.8 guards against exceeding a model's input limit.
@@ -1695,9 +1695,9 @@ has fewer characters per token. 12.8 guards against exceeding a model's input li
 | Option | Default | Used by | Meaning |
 |---|---|---|---|
 | `strategy` | `length` | all | `length`, `section` or `semantic` (12.5) |
-| `target_chars` | 3600 | all | aim for chunks of this length |
-| `max_chars` | 4800 | all | no chunk is longer, except an unsplittable block (12.6) |
-| `min_chars` | 600 | all | shorter pieces are merged with a neighbour (12.6) |
+| `target_chars` | 3000 | all | aim for chunks of this length |
+| `max_chars` | 3600 | all | no chunk is longer, except an unsplittable block (12.6) |
+| `min_chars` | 500 | all | shorter pieces are merged with a neighbour (12.6) |
 | `overlap` | 0.15 | all | share of `target_chars` repeated at the start of the next chunk, within a section |
 | `window` | 0.3 | `length` | the break is searched in the last `window` share before the target |
 | `scores`, `decay` | 12.5.1 | `length` | base scores of break points and their decay |
@@ -1851,7 +1851,7 @@ What each leg adds:
   `<title> | <heading path joined by " > ">`, then `text`. The context line is the
   option `context_header` (default on), so an evaluation can compare it.
 - **Model limit.** When an index is created, the server checks that `max_chars` divided by
-  `chars_per_token_min` (default 2.5, conservative for formulas and scans) plus the
+  `chars_per_token_min` (default 1.8, the 1st percentile measured in 12.11) plus the
   context line fits the embedding model's input limit from the fingerprint, and refuses
   the index otherwise. Chunks the endpoint still truncates are counted in the index state
   as warnings, never silently.
@@ -1879,24 +1879,67 @@ What each leg adds:
 
 ### 12.10 Open points
 
-1. **Characters or tokens.** Characters are proposed (12.4). The alternative counts tokens
-   with one fixed tokenizer, independent of the embedding model. Measure characters per
-   token of both candidate embedding models on a sample of the DELPHI corpus (scans,
-   theses, non-English) to set `target_chars` and `chars_per_token_min`.
+1. **Characters or tokens.** Characters are proposed (12.4); the measurement (12.11)
+   shows that both candidate tokenizers give nearly the same counts, so chunk boundaries
+   can be shared between their indexes. The alternative, counting tokens with one fixed
+   tokenizer, remains possible if the evaluation finds the varying token count harmful.
 2. **Own scanner or a parser library.** The structure pass is specified as an own
    line scanner. markdown-it-py (with the dollar-math plugin) would cover more edge
    cases at the cost of a dependency, whose version would then be part of the chunker
    version.
-3. **Thresholds.** `table_inline_max` and the table quality thresholds are guesses until
-   measured on the 47,292 DELPHI tables (5.1).
-4. **Heading levels from Docling.** Whether `infer_levels` is needed, and whether
-   `pack_level` 2 matches the corpus, depends on how consistent the converted headings
-   are; check on the corpus.
-5. **Sentence splitting** in non-English documents and in scans: the abbreviation list
+3. **Table thresholds.** `table_inline_max` stays 1,200 characters for now. On the
+   sample, 36% of tables are larger and hold 80% of the table text; 2,000 would give
+   23% and 70%. The evaluation decides. The quality thresholds flag about 1% of tables
+   each (12.11); whether those are the broken ones needs a look at examples.
+4. **Sentence splitting** in non-English documents and in scans: the abbreviation list
    and the rule are tuned for English; check on the roughly 200 non-English documents.
-6. **Agreement with qmd.** The base scores of `length` follow qmd's ordering (headings,
+5. **Agreement with qmd.** The base scores of `length` follow qmd's ordering (headings,
    then fences and rules, then paragraphs), but qmd's exact table and decay were not
    verified; the numbers here are ours.
+
+### 12.11 Measured on the DELPHI corpus (2026-11-28)
+
+A sample of 172 documents drawn from `md/manifest.jsonl` (40 each of notes, conference,
+publications and theses, 6 each of other and reviews; seed 42; 20 MB), plus the
+`content_vectors` table of the two qmd indexes (`docs/corpus.md`).
+
+**Characters per token**, over 3,174 windows of 3,600 characters (the frontmatter
+excluded), with the tokenizers of Qwen3-Embedding-0.6B and EmbeddingGemma-300m (the
+latter from the public copy `unsloth/embeddinggemma-300m`, since Google's repository is
+gated):
+
+| Tokenizer | Whole documents | Window mean | 5th percentile | 1st percentile | Minimum |
+|---|---|---|---|---|---|
+| Qwen3 | 3.15 to 3.55 by category | 3.89 | 2.17 | 1.86 | 1.56 |
+| Gemma | 3.28 to 3.73 by category | 3.87 | 2.23 | 1.77 | 1.48 |
+
+- 3,600 characters were a median of about 1,000 tokens, 1,650 at the 95th percentile,
+  2,000 at the 99th and 2,430 at most. EmbeddingGemma on the gateway accepts 2,048 tokens
+  (`docs/cern-infrastructure.md`), so the earlier defaults (3,600 target, 4,800 maximum,
+  2.5 characters per token) would have been truncated on dense text. Hence the new
+  defaults: a 3,000 target and a 3,600 maximum, checked against 1.8 characters per token
+  (2,000 tokens plus the context line).
+- **qmd** cut by characters, not tokens: the distance between chunk starts never exceeds
+  2,295 characters in either index, which is 0.85 of 2,700 (900 tokens at three
+  characters, minus 15% overlap). The mean distance was 1,740 characters (gemma) and
+  1,690 (qwen).
+
+**Headings.** 175 level-1 headings (the title, one per document), then 2,380 at level 2,
+2,444 at level 3, 1,696 at level 4 and 246 at level 5. Of 4,235 numbered headings, only 5
+have a level that does not match the depth of their number. The heading heuristics of
+the upstream repository already give consistent levels, so `infer_levels` is not needed
+for DELPHI, and `pack_level` 2 packs subsections within a chapter as intended.
+
+**Tables.** 1,817 pipe tables in the sample, median 822 characters, 90th percentile
+4,600, largest 26,700. Larger than 1,200 characters: 36% of tables, 80% of the table text;
+larger than 3,600: 13% and 55%. More than half the cells empty: 23 tables (1.3%); more
+than 30% single-character cells: 22 (1.2%). A caption (`Table`, `Tab.`, `Tabelle` or
+`Tableau` with a number) within six lines: 62%. These differ from the counts in 5.1,
+which were measured on the whole corpus with other definitions; 5.1 is not changed.
+
+**Other.** 95 code blocks, median 218 characters, 7 longer than 4,800 (author lists);
+6,557 display-math lines; 155 of 172 documents in English, the rest French, German,
+Italian and Spanish.
 
 ## Appendix A. Scientific profile and the DELPHI mapping
 

@@ -84,8 +84,10 @@ Both indexes were built on a T4 on 2026-10-16 over the six Markdown categories p
 | gemma | embeddinggemma-300M Q8_0 (GGUF) | 768 | 147,232 | 1.1 GB | ~30 chunks/s |
 | qwen | Qwen3-Embedding-0.6B Q8_0 (GGUF) | 1024 | 150,603 | 1.3 GB | ~9 chunks/s |
 
-- Chunking: about 900 tokens, about 19 chunks per document on average, up to 611 for the
-  longest thesis. The two tokenizers chunk the same text slightly differently.
+- Chunking: qmd's "900 tokens" are 2,700 characters (900 × 3) with 15% overlap; chunk
+  starts are at most 2,295 characters apart (measured 2026-11-28, spec 12.11). About 19
+  chunks per document on average, up to 611 for the longest thesis. The two indexes chunk
+  the same text slightly differently.
 - qmd stores an `embed_fingerprint` per vector (a short hash of the model file). This is
   the same idea as the fingerprint in CLAUDE.md, just coarser.
 - Sizing for PostgreSQL: 150k vectors of 1024 float32 are about 600 MB of data plus an
