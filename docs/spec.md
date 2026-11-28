@@ -4,9 +4,9 @@ Status: in progress. This is the core: the hybrid search service, deployable on 
 Sections written so far: collections and access control (1), the lexical normaliser (2),
 indexes (3), MCP server (4), figures, tables and equations in the chunker (5), lexical
 backends (6), metadata, profiles and aliases (7), extensions and companion packages (8),
-documents and chunks (9), ingest (10) and the HTTP API (11), with the scientific profile
-in appendix A. Still to write: the search pipeline, the chunker algorithm, configuration. Each component gets its section here before
-implementation.
+documents and chunks (9), ingest (10), the HTTP API (11) and the chunker (12), with the
+scientific profile in appendix A. Still to write: the search pipeline and configuration.
+Each component gets its section here before implementation.
 
 The wiki layer (typed links with attributes, document elements, embeds, agent editing
 tools) is not part of this repository. It is the separate package pg-retrieve-wiki, which builds
@@ -692,7 +692,7 @@ Measured on the DELPHI corpus (2026-11-18):
 ### 5.2 Chunker defaults
 
 How each part is indexed is a chunker option, so it is part of the index (section 3) and
-an evaluation can compare variants. Defaults:
+an evaluation can compare variants. The exact rules and thresholds are in 12.7. Defaults:
 
 - **Figures:** the image link is removed from the chunk text; the caption stays in the
   surrounding text chunk.
@@ -1576,6 +1576,327 @@ lexicon versions. It lets an evaluation run record exactly what it measured (CLA
 - A stale chunk id is answered with 410 and the data to recover, not 404 (resolving 8.8
   item 9).
 - `fields` and `text` on search resolve 8.8 item 8.
+
+## 12. Chunker
+
+### 12.1 Purpose and scope
+
+The chunker cuts a stored document (9.2) into the chunks of one index. It decides what
+the lexical and vector legs see and what a citation can point to, so its output must be
+stable: the same text and options give the same chunks on the server and on a worker
+(10.4). This section specifies the built-in `markdown` chunker. Written 2026-11-28;
+everything here is proposed until the open points (12.10) are settled.
+
+It works in two stages:
+
+1. a **structure pass** (12.3), the same for every index: headings, sections, code,
+   math, tables, paragraphs and sentences;
+2. a **grouping strategy** (12.5), chosen per index: how those pieces are put together
+   into chunks. `length` (the default) cuts near a target size, `section` cuts at
+   headings, and `semantic` cuts where the meaning shifts.
+
+Requirements it meets, from CLAUDE.md and sections 3 to 5:
+
+- about 900 tokens per chunk with 15% overlap, breaking preferably at headings, code
+  fences and paragraphs, never inside a code block (as qmd does, `docs/prior-art.md`);
+- a heading path, character offsets, line range and page range on every chunk;
+- the figure, table and equation treatment of 5.2;
+- the heading tree of the outline (4.4) comes from the same structure pass, so sections
+  and chunks agree;
+- pluggable, so grouping strategies and other chunkers can be compared as indexes over
+  the same documents (3, CLAUDE.md "Chunking").
+
+### 12.2 Interface
+
+```python
+class Chunker(Protocol):
+    name: str  # "markdown", or a third-party name
+    version: str  # changes whenever the output can change
+
+    def chunk(
+        self, doc: Document, options: Mapping[str, Any], embed: Embedder | None
+    ) -> list[Chunk]: ...
+
+
+@dataclass(frozen=True)
+class Chunk:
+    seq: int  # 0, 1, 2 ... in document order
+    char_start: int  # span in the stored text, end exclusive
+    char_end: int
+    part: Literal["text", "table"]
+    heading_path: tuple[str, ...]  # heading titles from the top, at char_start
+    text: str  # the text to index (12.7), not always the raw slice
+```
+
+- `Document` gives the stored `text`, `title` and the frontmatter's end offset.
+- `embed` is passed only to a strategy that needs a model (`semantic`); the others get
+  `None` and must not need it.
+- The server derives `chunk_id` (9.2), line numbers and pages from `seq` and the offsets;
+  a chunker never computes them.
+- Offsets count Unicode code points of the stored text (Python string indices). Clients
+  in other languages convert; UTF-16 or byte offsets are never stored.
+- An index records `chunker`, `chunker_version` and the options (3.2), the strategy
+  among them. Its `chunker_version` is `<name>/<version>/<first 8 hex of SHA-256 of the
+  canonical JSON of the options>`, so changing the strategy or any option is a new
+  chunker version and therefore a new index, like a lexicon change (2).
+- Plugins register whole chunkers under the entry point `pg_retrieve.chunkers`, and
+  grouping strategies for the `markdown` chunker under `pg_retrieve.chunk_strategies`.
+  The chunker library is part of the client package, so a worker chunks with exactly the
+  server's code; a batch with a different `chunker_version` is rejected (10.4).
+
+### 12.3 Structure pass
+
+A line-based scan of the text after the frontmatter. It is not a full CommonMark parser:
+it recognises what Docling and hand-written Markdown produce, and treats everything else
+as paragraph text. Blocks:
+
+| Block | Recognised by | Atomic |
+|---|---|---|
+| heading | ATX `#` to `######` followed by a space; setext (`===`, `---` under a text line) | yes |
+| code | a fence of three or more backticks or tildes up to the matching fence, or to the end of the document | yes |
+| display math | a line starting with `$$` up to the line ending with `$$` (often the same line); also `\[` ... `\]` | yes |
+| table | consecutive lines starting with `\|` that include a delimiter row (`\|---`); an HTML `<table>` ... `</table>` | split by rows only (12.7) |
+| image | a line that is only `![...](...)` | yes |
+| horizontal rule | `---`, `***` or `___` alone on a line (not under text) | yes |
+| list item | a line starting with `-`, `*`, `+` or `1.` and its indented continuation | no |
+| paragraph | consecutive non-blank lines that are none of the above | no |
+| blank | empty or whitespace-only lines | n/a |
+
+- Headings inside code blocks are not headings.
+- A heading's level is the number of `#` (setext: 1 for `=`, 2 for `-`). A leading number
+  (`4.2`, `A.1`, `IV.`) is recorded separately as the section number for `get_document`
+  selectors (4.4); the title keeps it.
+- Docling sometimes emits every heading at level 2. The structure pass keeps the levels
+  as written; inferring levels from section numbers is an option (`infer_levels`,
+  default off) to evaluate.
+- **Sections.** A section is a heading with the blocks up to the next heading of any
+  level; text before the first heading is a section without a heading. Sections nest by
+  level into the heading tree (title, number, level, char and line range), which is
+  stored for the outline once per document version, independent of the index.
+- **Sentences.** Paragraphs and list items are split into sentences at `.`, `?`, `!` or
+  `:` followed by whitespace and a capital letter, a digit or an opening bracket, except
+  after common abbreviations (`e.g.`, `i.e.`, `Fig.`, `Eq.`, `Ref.`, `et al.`, `cf.`,
+  `vs.`, single capital initials), and never inside inline math. The list of
+  abbreviations is an option (`abbreviations`). Sentences are the smallest units of the
+  `semantic` strategy and the fine break points of the others.
+- **Break points.** Between any two blocks, between sentences, at line ends and at
+  spaces; never inside an atomic block, and never directly after a heading (a heading
+  belongs to the text below it, so a break goes before it).
+
+### 12.4 Sizes and options
+
+Sizes are counted in characters, not tokens. The default target is 3,600 characters,
+about 900 tokens at four characters per token, which is what qmd's 900 tokens amount to.
+Characters keep the chunker independent of any tokenizer, so indexes with different
+embedding models can share chunk boundaries (3.6) and a worker needs no model to chunk.
+The cost is that the token count varies with the text: scanned and formula-heavy text
+has fewer characters per token. 12.8 guards against exceeding a model's input limit.
+
+| Option | Default | Used by | Meaning |
+|---|---|---|---|
+| `strategy` | `length` | all | `length`, `section` or `semantic` (12.5) |
+| `target_chars` | 3600 | all | aim for chunks of this length |
+| `max_chars` | 4800 | all | no chunk is longer, except an unsplittable block (12.6) |
+| `min_chars` | 600 | all | shorter pieces are merged with a neighbour (12.6) |
+| `overlap` | 0.15 | all | share of `target_chars` repeated at the start of the next chunk, within a section |
+| `window` | 0.3 | `length` | the break is searched in the last `window` share before the target |
+| `scores`, `decay` | 12.5.1 | `length` | base scores of break points and their decay |
+| `pack_level` | 2 | `section` | sections are not packed across a heading of this level or higher |
+| `semantic_model` | the index's embedding model | `semantic` | fingerprint of the model that embeds sentences |
+| `semantic_buffer` | 1 | `semantic` | sentences on each side embedded with a sentence |
+| `semantic_percentile` | 90 | `semantic` | distances above this percentile of the document count as shifts |
+
+### 12.5 Grouping strategies
+
+All strategies return spans over the blocks and sentences of 12.3 and keep the common
+rules of 12.6.
+
+#### 12.5.1 `length` (default)
+
+Cuts near the target size at the best structural break, as qmd does. The chunker walks
+the document from the end of the frontmatter, cutting one chunk at a time.
+
+1. **Rest fits.** If the remaining text is at most `max_chars`, it is the last chunk.
+2. **Candidates.** Otherwise, every break point (12.3) between `start + target_chars ×
+   (1 − window)` and `start + max_chars` is a candidate.
+3. **Score.** Each candidate has a base score by what it separates:
+
+   | Break before or at | Base |
+   |---|---|
+   | heading level 1 | 100 |
+   | heading level 2 | 90 |
+   | heading level 3 | 80 |
+   | heading level 4 to 6 | 70 |
+   | after a code, math or table block, or a horizontal rule | 60 |
+   | blank line between paragraphs | 20 |
+   | between list items | 10 |
+   | sentence end | 5 |
+   | line end | 2 |
+   | space | 1 |
+
+   The score is `base × (1 − 0.7 × (d / W)²)`, where `d` is the distance from the target
+   end and `W` the window length; past the target the distance counts double. The
+   highest score wins; ties go to the earlier position.
+
+A chunk may span a section boundary when a section is short; its heading path is the one
+at its start.
+
+#### 12.5.2 `section`
+
+Cuts at headings only, so a chunk is a section or a run of small sections, never half of
+one with half of the next.
+
+1. **Pack.** Walk the sections in order and add each to the current chunk while the
+   total stays within `target_chars` and no heading of level `pack_level` or higher (a
+   smaller number) lies between them. With the default, subsections of one chapter are
+   packed together; chapters are not.
+2. **Fits.** A section within `max_chars` that cannot be packed is a chunk of its own.
+3. **Too long.** A section longer than `max_chars` is cut with `length` inside it, its
+   pieces keeping its heading path, with overlap between the pieces.
+4. **No overlap between sections.** Overlap applies only between pieces of one section.
+
+The heading path of a packed chunk is that of its first section; the headings of the
+others stay in its text, so they are indexed and visible.
+
+#### 12.5.3 `semantic`
+
+Cuts inside a section where the meaning shifts most, measured by embeddings of
+consecutive sentences. Specified so that it fits the interface; built only when the
+evaluation shows a need (12.9).
+
+1. **Units.** The sentences of each section, with each atomic block and each table as a
+   unit of its own.
+2. **Embeddings.** Each unit is embedded together with `semantic_buffer` units on each
+   side, by `semantic_model`, through `embed`. Units are embedded with the model's
+   document prefix and without the context line of 12.8.
+3. **Distances.** For each gap between consecutive units in a section, the distance is
+   `1 − cos` of the two embeddings. A gap whose distance is above the
+   `semantic_percentile` of all gaps in the document is a shift.
+4. **Cut.** Each section is a span to start with; headings are always cuts. A span longer
+   than `target_chars` that contains a shift is cut at its largest shift, and a span
+   longer than `max_chars` at its largest distance, as long as both sides keep at least
+   `min_chars`. Repeat until no span can be cut. Ties go to the earlier gap.
+5. **Merge.** A span shorter than `min_chars` is merged with the neighbour in its section
+   across the smaller distance, within `max_chars`.
+
+Rules that follow from the model:
+
+- `semantic_model` is a fingerprint (CLAUDE.md "Embedding compatibility") and part of
+  the options, so it is part of `chunker_version`. A worker chunking for the index must
+  use the same model and backend, or its batches are rejected.
+- Embeddings are not bit-identical across hardware, so a near-tie can fall differently
+  on another run. The chunks of one document version in one index are therefore
+  computed once and never recomputed: an unchanged version is skipped on re-ingest
+  (10.5), and chunk ids stay valid. A new version is chunked afresh, as with every
+  strategy.
+- Cost: one embedding per sentence, on the order of millions for the DELPHI corpus, on
+  top of the chunk embeddings. A `semantic` index is filled by a worker with a GPU
+  (10.4), not by the server through a shared gateway. Sentence vectors go through the
+  embedding cache (10.3), keyed by the window text.
+
+### 12.6 Rules common to all strategies
+
+- **Coverage.** The chunks, in order, cover the text after the frontmatter: every block
+  is in some chunk (removed parts of 12.7 aside), and consecutive chunks either touch or
+  overlap.
+- **Overlap.** The next chunk starts `overlap × target_chars` before the cut, moved
+  forward to the next sentence or line start. There is no overlap when the cut is at a
+  heading, so a new section starts clean, and the overlap never starts inside an atomic
+  block (it then starts after the block).
+- **Oversized atomic blocks.** A code or math block longer than `max_chars` is split at
+  line ends, the only exception to "never inside a code block". Each piece is its own
+  chunk; the opening fence line is repeated at the start of each piece's index text.
+  Tables are split by rows (12.7).
+- **Long sentences.** A sentence longer than `max_chars` (a garbled scan, a reference
+  list without punctuation) is split at line ends, then at spaces.
+- **Small pieces.** A last chunk, or a piece left by a cut, shorter than `min_chars` is
+  merged into its neighbour in the same section if the result is within `max_chars`.
+- **Heading path.** The heading path of a chunk is the path in force at `char_start`. The
+  outline maps each section to every chunk that overlaps it (4.4).
+
+### 12.7 Figures, tables and equations
+
+The defaults of 5.2, made precise:
+
+- **Figures.** Image blocks and inline image links are removed from the index text. Alt
+  text that is not a file name stays. Captions are ordinary paragraphs and stay.
+- **Tables.** A table of at most `table_inline_max` characters (default 1,200) stays in the
+  text flow as an atomic block. A larger table becomes its own chunks with `part:
+  table`: the caption (the nearest paragraph within two blocks before or after the table
+  that starts with `Table`, `Tab.` or `Tabelle` and a number), the header row and as many
+  rows as fit `target_chars`, the header repeated in each piece. The span of a table
+  chunk covers its rows; the caption is copied into its text, so its offsets cover only
+  the rows. For the surrounding text, the table is a cut with base score 60 in
+  `length`, and the end of a unit in `semantic`.
+- **Table quality.** A table whose cells are more than `table_max_empty` (default 0.5)
+  empty, or whose non-empty cells are more than `table_max_garbled` (default 0.3) single
+  characters or symbols, is marked broken and not indexed. It stays in the document and
+  in reading; the outline lists it. The counts per document are reported by the index
+  state, so the thresholds can be tuned on the corpus.
+- **Equations.** Inline math stays in the sentence. Display math is an atomic block in
+  the text flow. Both reach the lexical leg through the normaliser (2).
+
+### 12.8 Text for the two legs
+
+A chunk's `text` is what both legs index, built from the span with the removals of 12.7.
+What each leg adds:
+
+- **Lexical leg.** The normaliser (2) runs on `text`, and on the heading path and the
+  document title, which are added to the chunk's `tsvector` (6.3) with weight A (the
+  text has weight D). `ts_rank_cd` ranks a match in a heading higher; the BM25 ranker
+  (6.4) ignores weights and counts those terms like body text. Whether headings help is
+  for the evaluation; the option `index_headings` (default on) turns them off.
+- **Vector leg.** The embedding input is the model's document prefix (from the
+  fingerprint, CLAUDE.md "Task prompts"), then a context line
+  `<title> | <heading path joined by " > ">`, then `text`. The context line is the
+  option `context_header` (default on), so an evaluation can compare it.
+- **Model limit.** When an index is created, the server checks that `max_chars` divided by
+  `chars_per_token_min` (default 2.5, conservative for formulas and scans) plus the
+  context line fits the embedding model's input limit from the fingerprint, and refuses
+  the index otherwise. Chunks the endpoint still truncates are counted in the index state
+  as warnings, never silently.
+
+### 12.9 Determinism, tests and what is built
+
+- `length` and `section` are pure functions of the text, the title and the options: no
+  locale, no randomness, no model, no clock. Regular expressions use explicit character
+  classes so the result does not depend on the Python version.
+- `semantic` is deterministic for given embeddings only (12.5.3); its chunks are computed
+  once per document version and index.
+- Any change of output for the same input bumps `version`. CI runs golden tests for
+  `length` and `section`: fixture documents (headings at all levels, long code, display
+  math, a large and a broken table, a paragraph longer than `max_chars`, frontmatter only,
+  no headings, a non-English text, a chapter of many small subsections) with their
+  expected spans and texts. A change of the golden files without a version bump fails.
+  `semantic` is tested with a fake embedder that returns fixed vectors.
+- The client library and the server import the same module, `pg_retrieve.chunking`;
+  there is no second implementation.
+- **Built first:** the structure pass, `length` and `section`. `semantic` is built when
+  the evaluation shows that the other two fall short, for example on long chapters
+  (CLAUDE.md "Chunking"). Published comparisons have found small and inconsistent gains
+  for semantic chunking over structure-aware fixed-size chunking, at much higher cost
+  (not re-checked for this spec).
+
+### 12.10 Open points
+
+1. **Characters or tokens.** Characters are proposed (12.4). The alternative counts tokens
+   with one fixed tokenizer, independent of the embedding model. Measure characters per
+   token of both candidate embedding models on a sample of the DELPHI corpus (scans,
+   theses, non-English) to set `target_chars` and `chars_per_token_min`.
+2. **Own scanner or a parser library.** The structure pass is specified as an own
+   line scanner. markdown-it-py (with the dollar-math plugin) would cover more edge
+   cases at the cost of a dependency, whose version would then be part of the chunker
+   version.
+3. **Thresholds.** `table_inline_max` and the table quality thresholds are guesses until
+   measured on the 47,292 DELPHI tables (5.1).
+4. **Heading levels from Docling.** Whether `infer_levels` is needed, and whether
+   `pack_level` 2 matches the corpus, depends on how consistent the converted headings
+   are; check on the corpus.
+5. **Sentence splitting** in non-English documents and in scans: the abbreviation list
+   and the rule are tuned for English; check on the roughly 200 non-English documents.
+6. **Agreement with qmd.** The base scores of `length` follow qmd's ordering (headings,
+   then fences and rules, then paragraphs), but qmd's exact table and decay were not
+   verified; the numbers here are ours.
 
 ## Appendix A. Scientific profile and the DELPHI mapping
 

@@ -234,8 +234,8 @@ package, so that anyone can deploy just the hybrid search:
   2 (lexical normaliser), 3 (indexes), 4 (MCP server, read-only), 5 (figures, tables and
   equations in the chunker), 6 (lexical backends, including BM25 in SQL), 7 (metadata,
   profiles and aliases; appendix A is the scientific profile) and 8 (extensions and
-  hook points), 9 (documents and chunks), 10 (ingest) and 11 (HTTP API) are written.
-  Still to write before their components: search pipeline, chunker algorithm,
+  hook points), 9 (documents and chunks), 10 (ingest), 11 (HTTP API) and 12
+  (chunker) are written. Still to write before their components: search pipeline,
   configuration.
 - `docs/spec-knowledge.md` — draft spec of the wiki layer (agent writes, elements, typed
   links, embeds, per-reader link status, DELPHI mapping). Moved out of scope on
