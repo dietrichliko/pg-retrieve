@@ -22,6 +22,9 @@ package, so that anyone can deploy just the hybrid search:
 - **Core**: the hybrid search service (ingest, indexes, lexical and vector legs, fusion,
   rerank, metadata filters, aliases, read-only MCP). Deployable and complete on its own.
   Spec: `docs/spec.md`. This is the priority.
+- **pg-retrieve-mbi** (separate repository, scaffolded 2026-11-28): the institute's
+  papers, added by arXiv id and enriched from INSPIRE-HEP on a schedule, where a new
+  arXiv version replaces the document and is re-embedded. Own ingestion chain.
 - **pg-retrieve-chat** (separate repository, planned): a general chat frontend and agent
   loop that uses the service through MCP and HTTP, with sign-in, conversation storage,
   context management and a licence-aware output guard. Corpus specifics are configuration
@@ -271,6 +274,11 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
 - **Ingest source.** For DELPHI it is the EOS tree described in `docs/corpus.md`
   (Markdown with frontmatter, plus a card JSON per document). Decide how the ingest CLI
   on PaaS reaches it: an EOS mount, a copy, or an upload.
+- **Licence state.** Ask the delphi-knowledge-base repository to write a per-document
+  `license` (`cc-by`, `cc0`, `publisher`, `unknown`) into the frontmatter, looked up from
+  the INSPIRE record. The service never calls INSPIRE; `pg-retrieve-delphi` passes the
+  field through and search returns it with `fields` (`docs/spec.md` 11.3). Check first
+  what INSPIRE returns for DELPHI records.
 - **Page markers.** Agree with the delphi-knowledge-base repository on the page marker
   format (its backlog plans `page_break_placeholder`), or implement the Docling JSON
   fallback in the ingest.

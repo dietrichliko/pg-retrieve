@@ -1273,6 +1273,10 @@ client holds database credentials.
   audit row.
 - If `version` and `metadata_hash` equal the stored ones and every index already holds
   that version, the call changes nothing and returns `"changed": false`.
+- If only `metadata_hash` differs (a citation count, a licence, a journal reference), the
+  server updates the stored metadata, filter values and aliases, writes the change-feed
+  row, and does no chunking or embedding: metadata belongs to the document, not to its
+  chunks. Chunks carry no copy of it.
 - `if_version` makes the write conditional. A different current `version` returns 409
   with the current `version` in the body, so nobody overwrites a document they did not
   read. Omitted, the write is unconditional, as bulk ingest is.
@@ -1306,6 +1310,15 @@ Per document and index, `state` is one of:
   one is `ready`; the switch is one transaction and the old chunks go to `chunk_history`.
   A re-ingest therefore never shows a half-filled document. If embedding is disabled for
   the index, `lexical` is enough to switch.
+- Replacing a document replaces all of its chunks in every index, because chunk ids and
+  boundaries follow from the text. After the switch the old chunks and vectors are
+  deleted; only `chunk_history` rows remain. A single document can therefore be replaced
+  at any time without touching the rest of the collection.
+- **Reuse of vectors (proposed).** The server keeps an embedding cache keyed on the
+  embedding fingerprint and the SHA-256 of the chunk text (`embed.cache`, default on).
+  A chunk whose text is unchanged in a new version takes its vector from the cache and
+  skips the model call. Most revisions of a paper change few chunks, but shifted chunk
+  boundaries limit the saving; measure it before relying on it.
 - `failed` documents are retried by a background sweep and by re-posting the document;
   `GET /collections/{c}/indexes/{index}` reports counts per state.
 
