@@ -3,9 +3,9 @@
 Status: in progress. This is the core: the hybrid search service, deployable on its own.
 Sections written so far: collections and access control (1), the lexical normaliser (2),
 indexes (3), MCP server (4), figures, tables and equations in the chunker (5), lexical
-backends (6), metadata, profiles and aliases (7), extensions and companion packages (8), with the scientific
-profile in appendix A. Still to write: data model for documents and chunks, ingest,
-search pipeline, HTTP API, configuration. Each component gets its section here before
+backends (6), metadata, profiles and aliases (7), extensions and companion packages (8),
+documents and chunks (9), ingest (10) and the HTTP API (11), with the scientific profile
+in appendix A. Still to write: the search pipeline, the chunker algorithm, configuration. Each component gets its section here before
 implementation.
 
 The wiki layer (typed links with attributes, document elements, embeds, agent editing
@@ -1114,6 +1114,9 @@ Found in the review of 2026-11-27. Each needs a decision and a place in the spec
 
 The scenario walk-through behind items 8 to 13 is in `docs/design-review-2026-11-27.md`.
 
+Resolved on 2026-11-28 by sections 9 to 11: items 1 (10.2), 2 and 3 (11.5), 4 (10.6), 8
+(11.3), 9 (11.4) and 10 (10.5). Still open: 5, 6, 7, 12 and 13.
+
 ### 8.9 The wiki write path (decided 2026-11-28)
 
 Binding for pg-retrieve-wiki; the core only provides what 8.5 lists.
@@ -1162,6 +1165,302 @@ Binding for pg-retrieve-wiki; the core only provides what 8.5 lists.
   "see also" links by trusted agents; a human for anything that changes a quoted result
   or a conclusion; batching of small edits. Editors are named in `CODEOWNERS`; whether
   one may merge their own request is undecided.
+
+## 9. Documents and chunks
+
+### 9.1 Purpose
+
+The data model under the other sections: how a document is stored once per collection,
+how chunks, vectors and lexical data hang off an index (3), and what identifies a
+version. Written 2026-11-28; everything here is "decided here, change if wrong".
+
+### 9.2 Tables
+
+```
+documents(id, collection_id, doc_id, title, text, frontmatter jsonb, metadata jsonb,
+          version, metadata_hash, source jsonb NULL, pages jsonb NULL,
+          n_lines, n_chars, n_pages NULL,
+          origin {ingest,api}, created_by, created_at, updated_by, updated_at,
+          UNIQUE (collection_id, doc_id))
+document_aliases(document_id, scheme, value)             -- 7.4
+document_index_state(document_id, index_id, version, state, error, updated_at,
+                     PRIMARY KEY (document_id, index_id))
+chunks(id, index_id, document_id, doc_version, seq, chunk_id, part, text,
+       heading_path text[], char_start, char_end, line_start, line_end,
+       page_start NULL, page_end NULL, tokens, tsv, lex_len,
+       UNIQUE (index_id, chunk_id))
+chunk_vectors_<index_id>(chunk_row_id PRIMARY KEY, embedding halfvec(<dim>))
+chunk_history(index_id, chunk_id, doc_id, version, line_start, line_end, superseded_at)
+document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
+                 op {put,delete}, at)
+```
+
+- **`text`** is the Markdown file as stored, frontmatter included, with line endings
+  normalised to `\n`. Line numbers count its lines (4.6). It is stored once per
+  collection, not per index.
+- **`version`** is the SHA-256 of `text` in hex. It changes when the text or the
+  frontmatter changes. `metadata_hash` is the SHA-256 of the canonical JSON (sorted keys,
+  no whitespace, UTF-8) of the payload objects `metadata`, `aliases`, `pages` and `source`
+  (absent ones as `null`), so a card update changes it without changing `version`, and a
+  client can compute it without parsing frontmatter. A shared client library provides
+  `content_hash(text)` and `payload_hash(...)`, which normalise line endings and
+  serialise exactly as the server does, so a client's manifest hashes equal the server's.
+- **`frontmatter`** is the parsed YAML header (raw text stays in `text`). A header that
+  does not parse is not an error: `frontmatter` is empty and the response carries a
+  warning.
+- **`metadata`** is `frontmatter` with the ingest payload's `metadata` object merged over
+  it, key by key at the top level; the payload wins. Profile fields and aliases are
+  derived from it (7).
+- **`source`** is an optional object naming where the document came from (for example the
+  PDF location, or the Git path and commit). It is stored and returned, never
+  dereferenced by the service.
+- **`pages`** maps characters to PDF pages: a list of `{"page": 12, "start": 3120}` with
+  `start` a character offset into `text`, ascending, supplied by the client. `NULL` means
+  unknown. The core does not know how a corpus produces it; page markers in the
+  Markdown or a Docling JSON are the ingestion chain's business (CLAUDE.md "Page
+  markers"). A chunk's `page_start` and `page_end` are the pages of its first and last
+  character, or `NULL` when `pages` is `NULL`, never guessed.
+- **`chunks`** of all indexes share one table (6.3). `part` is `text` or `table` (5.2).
+  `doc_version` is the version the chunk was cut from.
+- **Chunk id.** `chunk_id` is derived from `version`, the index's `chunker_version` and
+  `seq` (3.4), as `c` plus the first 20 hex digits of the SHA-256 of
+  `version:chunker_version:seq`. It is unique within an index.
+- **Vectors** live in one table per index, created with the index, because the dimension
+  is a column type: `chunk_vectors_<index_id>` with a `halfvec` or `vector` column
+  (config `index.vector_type`, default `halfvec`) and an HNSW index with cosine distance.
+  The service needs `CREATE` rights in its own schema, not superuser rights.
+- **`chunk_history`** records, for chunks that a new version has replaced, the document,
+  the old version and the lines they covered, kept for `chunks.history_days` (default
+  30). It lets `get_chunk` answer a stale id helpfully (11.4).
+- **`document_changes`** is the change feed (10.6).
+
+### 9.3 Visibility of versions
+
+A document has one current `version`. Each index serves chunks of the version recorded in
+`document_index_state` for that index, so a new version's chunks can be built while the old
+ones still answer (10.3). Searches, `get_chunk` and `outline` read through that state.
+
+## 10. Ingest
+
+### 10.1 Purpose
+
+Ways to get documents in: write a whole document and let the server chunk and embed it
+(10.2), or post pre-chunked, pre-embedded batches from a GPU host (1.6). Both need `write`
+on the collection (`admin` for creating indexes and re-embedding). Both are API calls; no
+client holds database credentials.
+
+### 10.2 Writing a document
+
+`PUT /collections/{c}/documents/{doc_id}` with a JSON body:
+
+```
+{
+  "text": "---\ntitle: ...\n---\n# ...",        // required, Markdown with frontmatter
+  "metadata": {"card": {...}},                   // optional, merged over frontmatter (9.2)
+  "aliases": ["doi:10.1016/...", "inspire:123"], // optional, added to the derived ones
+  "pages":   [{"page": 1, "start": 0}, ...],     // optional (9.2)
+  "source":  {"pdf": "...", "git": "..."},       // optional
+  "if_version": "<sha256>",                      // optional: replace only this version
+  "fill": "server"                               // "server" (default) or "none"
+}
+```
+
+- `doc_id` is the stable id of the document (3.4); it is the path segment and must match
+  `[A-Za-z0-9._:-]+`. Ids are never derived from the content.
+- The server normalises line endings, parses the frontmatter, computes `version`,
+  derives metadata, profile fields and aliases (7), and stores the document in one
+  transaction together with the `after_store` hooks (8.3), the change-feed row and the
+  audit row.
+- If `version` and `metadata_hash` equal the stored ones and every index already holds
+  that version, the call changes nothing and returns `"changed": false`.
+- `if_version` makes the write conditional. A different current `version` returns 409
+  with the current `version` in the body, so nobody overwrites a document they did not
+  read. Omitted, the write is unconditional, as bulk ingest is.
+- `fill: "server"` chunks the document for every index of the collection that is
+  `building` or `ready` and embeds the chunks with the index's backend as a background
+  job. `fill: "none"` stores the document only; a worker then posts chunks (10.4). The
+  response returns `version`, `changed`, any warnings, and per index the state (10.3).
+- Alias conflicts and profile errors (a declared field of the wrong type) reject the
+  whole write with 422 and a list of problems. Undeclared metadata is kept.
+- A document over `ingest.max_chars` (default 20 million characters) is rejected with 413.
+
+`DELETE /collections/{c}/documents/{doc_id}` removes the document, its chunks, vectors,
+lexical data and aliases, and writes a change-feed row. An `If-Match` header with a
+`version` makes it conditional. `POST /collections/{c}/documents:delete` takes a list of
+ids, for pruning (10.5).
+
+### 10.3 Index states and visibility
+
+Per document and index, `state` is one of:
+
+| State | Meaning |
+|---|---|
+| `pending` | the version is stored; chunks are being built or embedded |
+| `lexical` | chunks and lexical data exist, vectors are still arriving |
+| `ready` | chunks, lexical data and all vectors exist |
+| `failed` | embedding failed after retries; `error` says why |
+
+- A new document is searchable lexically as soon as it is `lexical`; the vector leg
+  skips it until `ready`.
+- A new version of an existing document leaves the previous version serving until the new
+  one is `ready`; the switch is one transaction and the old chunks go to `chunk_history`.
+  A re-ingest therefore never shows a half-filled document. If embedding is disabled for
+  the index, `lexical` is enough to switch.
+- `failed` documents are retried by a background sweep and by re-posting the document;
+  `GET /collections/{c}/indexes/{index}` reports counts per state.
+
+### 10.4 Chunk batches from a worker
+
+As in 1.6: a worker that holds the document text chunks it with the shared chunker and
+posts to `POST /collections/{c}/indexes/{index}/chunks` the document id, `version`,
+chunker version, embedding fingerprint and the chunks, with or without vectors. The
+document must exist with that `version`, or the batch is rejected (409). Rules:
+
+- A batch whose fingerprint or chunker version differs from the index's is rejected (1.6).
+- The server recomputes `chunk_id`, line numbers and page ranges from `seq` and the
+  character offsets, so clients cannot assign ids. Clients send `seq`, `char_start`,
+  `char_end`, `part`, `heading_path`, `text` and optionally the vector.
+- Chunks of one document and version may arrive in several batches. The document is
+  `lexical` once all chunks are present and `ready` when every vector is. The server
+  knows the expected count because the first batch states `n_chunks`.
+
+### 10.5 Synchronising a collection
+
+- `POST /collections/{c}/diff` takes a manifest, a list of `{doc_id, version,
+  metadata_hash}`, and returns `to_upload` (missing or different), and `to_delete`
+  (present in the collection, absent from the manifest). It deletes nothing. The client
+  uploads the first list, and prunes the second only when it chooses to, with
+  `documents:delete`. A `dry_run` of a prune is the `diff` call itself.
+- Idempotence: a document whose `version`, `metadata_hash` and index states already match
+  is skipped. A client may therefore run the whole chain again at any time.
+- Deletions need `write`. Because a wrong manifest can empty a collection, `diff` returns
+  `to_delete` only when `allow_prune` is true in the request, and a prune of more than
+  `ingest.prune_max_fraction` (default 0.2) of the collection is refused without
+  `force: true`.
+
+### 10.6 Hooks and the change feed
+
+- The hooks of 8.3 run in the same transaction as the write: `validate` before it,
+  `after_store` and `after_delete` after.
+- Every put and delete adds a row to `document_changes`. `GET /changes?collection=...
+  &after=<seq>&limit=` returns the rows of readable collections in order, with the cursor
+  for the next call; it is the way for a package running as a separate client to learn
+  what changed (8.8 item 4). Rows are kept for `changes.retention_days` (default 30); a
+  cursor older than that gets 410 and the client lists the collection with `diff`.
+
+### 10.7 The generic ingest CLI
+
+`pg-retrieve ingest <directory>` is an API client for anyone with a folder of Markdown:
+it walks the directory the user names, uses the relative path without extension as
+`doc_id`, sends the files with `fill: server`, and with `--prune` runs the diff and
+prunes. It reads no sidecars and knows no corpus. Corpus-specific chains (8.6) use the
+same client library, `pg_retrieve.client`, and the same endpoints.
+
+### 10.8 Decisions taken
+
+- A document is stored once per collection; chunks, vectors and lexical data belong to
+  indexes (decided 2026-11-28).
+- `version` is the SHA-256 of the stored text, so clients can compute it; `metadata_hash`
+  is separate (decided 2026-11-28).
+- Chunk ids are computed by the server (decided 2026-11-28).
+- A new version replaces the old one in an index only when complete (decided 2026-11-28).
+- Deletions are explicit and guarded; a manifest diff never deletes by itself (decided
+  2026-11-28, resolving 8.8 item 10).
+- Whole-document write with a version check is part of the core API (resolving 8.8 item 1).
+- The change feed is a core endpoint (resolving 8.8 item 4).
+
+## 11. HTTP API
+
+### 11.1 Conventions
+
+- JSON over HTTPS. `Authorization: Bearer <token>` on every call (1.2, 1.3). No anonymous
+  access.
+- A collection the caller cannot read is 404; an action above the caller's role on a
+  readable collection is 403 (1.5). Other codes: 409 version mismatch, 410 gone
+  (superseded chunk, expired cursor), 413 too large, 422 validation, 429 rate limit.
+- Errors are `{"error": "<code>", "message": "...", "detail": {...}}`.
+- Lists are paged with `limit` and an opaque `cursor`; the response has `next`.
+- The same names and meanings as the MCP tools (4.4), so one description serves both.
+- The OpenAPI document is served at `/openapi.json` and is the reference for payloads.
+
+### 11.2 Endpoints
+
+| Area | Endpoint | Role |
+|---|---|---|
+| Identity | `GET /me`, `GET/POST /me/tokens`, `DELETE /me/tokens/{id}` (1.7) | any |
+| Collections | `GET /collections`, `POST /collections`, `GET/PATCH/DELETE /collections/{c}` | read / service admin / admin |
+| Grants | `GET/POST/DELETE /collections/{c}/grants` (1.7) | admin |
+| Profiles, lexicons | `/profiles`, `/lexicons`, `/collections/{c}/profiles`, `/collections/{c}/lexicons` (2.6, 7.2) | read / admin |
+| Indexes | `GET/POST /collections/{c}/indexes`, `GET/DELETE .../{index}`, `PUT .../{index}/status`, `PUT /collections/{c}/default-index` (3.5) | read / admin |
+| Documents | `GET /collections/{c}/documents` (list, `fields=`, filters, cursor) | read |
+| | `GET /collections/{c}/documents/{doc_id}` (`lines`, `section`, `pages`, `index`) | read |
+| | `GET /collections/{c}/documents/{doc_id}/outline` | read |
+| | `PUT`, `DELETE /collections/{c}/documents/{doc_id}` (10.2) | write |
+| | `POST /collections/{c}/documents:delete`, `POST /collections/{c}/diff` (10.5) | write |
+| Chunks | `POST /collections/{c}/indexes/{index}/chunks` (10.4) | write |
+| | `GET /chunks/{chunk_id}?index=` (11.4) | read |
+| Search | `POST /search` (11.3) | read |
+| Packages | `POST /resolve`, `POST /visible`, `GET /changes` (11.5) | read |
+| Service | `GET /info`, `GET /healthz`, `GET /readyz` | `/info` any; probes none |
+| UI | `GET /ui/me` (1.7) | any |
+
+Documents are addressed by `doc_id` or alias (`scheme:value`) wherever 7.4 says so; a
+`doc_id` that is also a valid alias form is read as an id first.
+
+### 11.3 Search
+
+`POST /search`, body as the MCP `search` tool (4.4): `query`, `lex`, `vec`, `hyde`,
+`collections`, `filters`, `index`, `mode`, `rerank`, `limit`, plus two parameters that
+resolve 8.8 item 8:
+
+| Parameter | Meaning |
+|---|---|
+| `fields` | profile or metadata field names to return with each hit (`license`, `source`, `year`); only declared fields or `source` are accepted. Default none |
+| `text` | `snippet` (default) or `full`: the whole chunk text in the hit |
+
+Each hit carries the fields of 4.6 and 4.4, the score components (`bm25`, `vector`,
+`rrf`, `rerank`) and the requested `fields`. The response states the index used, whether
+expansion and reranking ran, which legs ran, and the time each stage took. The same two
+parameters are added to the MCP `search` and `get_chunk` tools. A request may switch each
+stage (`mode`, `rerank`, `expand`), which is what the evaluation uses (CLAUDE.md).
+
+### 11.4 Chunks and stale ids
+
+`GET /chunks/{chunk_id}` returns text, provenance, neighbours and the requested `fields`,
+for the named or default index. An id that no longer exists but is in `chunk_history`
+returns 410 `superseded` with the document id, the version it came from, the current
+`version`, and the lines it covered; the caller can then read those lines of the current
+document. An id that was never known is 404.
+
+### 11.5 Endpoints for packages
+
+For in-process and separate pg-retrieve-wiki and similar packages (8.5). All apply the
+caller's access rights and reveal nothing about unreadable collections (resolving 8.8
+items 2 and 3).
+
+- `POST /resolve` takes a list of references (an id, an alias `scheme:value`, optionally
+  with `#section`) and returns, per reference, the readable documents it matches. A
+  reference matching only hidden documents looks like one matching nothing.
+- `POST /visible` takes `doc_ids` (or collection and id pairs) and returns those the
+  caller can read.
+- `GET /changes` is the change feed of 10.6.
+
+### 11.6 `/info`
+
+Returns the service version, a hash of the effective configuration, the enabled packages
+with versions, the models in use per stage (backend, model name, fingerprint, dimension),
+the lexical backend, the default index per readable collection, and the profile and
+lexicon versions. It lets an evaluation run record exactly what it measured (CLAUDE.md).
+
+### 11.7 Decisions taken
+
+- The HTTP API mirrors the MCP tools for search and reading, so the two cannot drift
+  (decided 2026-11-28).
+- `/resolve`, `/visible` and `/changes` are the public contract that packages use instead
+  of reading core tables (resolving 8.8 items 2 to 4).
+- A stale chunk id is answered with 410 and the data to recover, not 404 (resolving 8.8
+  item 9).
+- `fields` and `text` on search resolve 8.8 item 8.
 
 ## Appendix A. Scientific profile and the DELPHI mapping
 
