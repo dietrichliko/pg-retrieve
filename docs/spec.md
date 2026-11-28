@@ -2393,10 +2393,8 @@ replaced by these when the configuration is implemented.
 
 ### 14.9 Open points
 
-1. **pydantic-settings.** Environment overrides and `_FILE` secrets are what
-   pydantic-settings provides; it is a separate package from Pydantic and needs
-   confirming as a dependency (CLAUDE.md "Keep it small"). The alternative is a small
-   loader of our own. YAML parsing uses PyYAML, already needed for frontmatter.
+1. **pydantic-settings** is confirmed as the loader (2026-11-28), with PyYAML for the file.
+   The `${NAME}` references and the secrets by name are a small addition on top of it.
 2. **Fingerprint of gateway models.** The gateway does not document the revision,
    pooling or normalisation it serves (`docs/cern-infrastructure.md`). Until it does, the
    `repository` and `revision` of a gateway model are what the compatibility check
