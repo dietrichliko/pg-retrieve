@@ -31,8 +31,9 @@ package, so that anyone can deploy just the hybrid search:
   `pg-retrieve-inspire` (proposed): papers by INSPIRE query or id list. Spec 8.6.1.
 - **pg-retrieve-agent** (separate repository, planned): the general agent loop, using
   the service through MCP and HTTP, with conversation state, context management and a
-  rights-aware output guard. Offers an OpenAI-compatible API (any client, a bearer token)
-  and a native event stream. Passes the caller's token on to the core.
+  rights-aware output guard. Offers the OpenAI Responses API (server-side state and
+  tools, typed events) and Chat Completions for compatibility, with a bearer token.
+  Passes the caller's token on to the core.
 - **pg-retrieve-chat** (separate repository, planned): the general chat UI on top of
   pg-retrieve-agent: sign-in, conversations, streaming display, citations. Corpus
   specifics of both are configuration from a deployment package. AMALDI is the DELPHI

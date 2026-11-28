@@ -1087,19 +1087,28 @@ Besides pg-retrieve-wiki (8.1 to 8.5), more kinds of package build on the core:
 - **`pg-retrieve-agent`** (planned): the general agent loop. It holds the tools (over the
   core's MCP and HTTP interfaces), deterministic context clearing with stubs and
   pinning, conversation state, and an output guard that limits verbatim quotation of
-  restricted sources by the `rights` of each hit. It offers two interfaces, both with a
-  bearer token:
-  - an **OpenAI-compatible API** (`/v1/models`, `/v1/chat/completions` with streaming),
-    where each agent configuration is a model (for example `amaldi`). Any client can use
-    it: Open WebUI, LibreChat, editor plugins, scripts, and the evaluation. Tool steps go
-    out as reasoning text, citations as Markdown links in the answer;
-  - a **native event stream** for `pg-retrieve-chat`, with typed events for tool calls,
-    citations (document, pages, chunk ids), pins and the guard's interventions.
+  restricted sources by the `rights` of each hit. Each agent configuration appears as a
+  model (for example `amaldi`) in `/v1/models`. Two interfaces, both with a bearer
+  token:
+  - the **OpenAI Responses API** (`/v1/responses`), the main interface. It is designed
+    for this case: the conversation is kept on the server and continued by reference
+    (`previous_response_id`, conversations), tools, including MCP servers, run on the
+    server, and the stream carries typed events for tool calls, reasoning, text and
+    annotations. Citations (document, pages, chunk ids) are annotations; pins and the
+    guard's interventions are events. `pg-retrieve-chat` and the evaluation use this
+    interface, so there is no protocol of our own. Only the subset the agent needs is
+    implemented (text input, streaming, continuation, tool and annotation events), and
+    it is documented;
+  - **Chat Completions** (`/v1/chat/completions`), a compatibility layer for clients that
+    know nothing else (older UIs, scripts). It is stateless: the agent takes the history
+    the client sends, reduces older turns to stubs by the same rules, sends tool steps
+    as reasoning text and citations as Markdown links, and rejects client-defined
+    `tools`, since the agent's tools are its own.
 
-  Conversations are kept by the agent, keyed by a conversation id, because pins need
-  server state; a client of the stateless OpenAI API that sends no id gets the history
-  it sends, with older turns reduced to stubs by the same rules. The guard and the
-  access checks therefore apply whichever client is used. Everything corpus-specific
+  The agent therefore owns the context: thinning it, pinning, and which MCP servers and
+  tools the model sees. The guard and the access checks apply whichever client is used.
+  Which parts of the Responses API third-party clients support is to be checked before
+  the agent is specified in detail. Everything corpus-specific
   (collection descriptions, system prompt, guard policy) is configuration from a
   deployment package.
 - **`pg-retrieve-chat`** (planned): the general chat UI. It signs the user in through
@@ -1204,8 +1213,8 @@ current.
   packages; they are not part of the core and not DELPHI-specific (decided 2026-11-27).
   The packages are named `pg-retrieve-<role>`.
 - The agent loop and the UI are two packages, `pg-retrieve-agent` with an
-  OpenAI-compatible API and a native event stream, and `pg-retrieve-chat` as the UI
-  (decided 2026-11-29). The agent passes the caller's own token to the core; there is no
+  OpenAI Responses API as its main interface and Chat Completions for compatibility,
+  and `pg-retrieve-chat` as the UI on the Responses API (decided 2026-11-29). The agent passes the caller's own token to the core; there is no
   token exchange and no trusted identity header between them.
 - Corpus-specific configuration, profiles, lexicons and ingestion chains live in
   deployment packages (`pg-retrieve-delphi`, `pg-retrieve-mbi`), not in the core (decided
