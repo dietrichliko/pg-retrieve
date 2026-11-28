@@ -178,10 +178,12 @@ package, so that anyone can deploy just the hybrid search:
   embeds. Idempotent and keyed on content hash. Needs `write` on the target
   collection; re-embedding needs `admin`.
 
-## Stack (proposed — confirm before scaffolding)
+## Stack (confirmed 2026-11-28)
 
-- Python ≥ 3.12 with `uv`, FastAPI, psycopg 3 (async), the pgvector Python adapter,
-  the official `mcp` SDK and Pydantic for config and schemas.
+- Python ≥ 3.12 with `uv`, FastAPI (served by Uvicorn), psycopg 3 (async, with
+  `psycopg_pool`), the pgvector Python adapter, the official `mcp` SDK (its built-in
+  FastMCP API, not the separate FastMCP 2 package) and Pydantic for schemas.
+- Configuration with pydantic-settings and PyYAML (`docs/spec.md` section 14).
 - The `local` model backend as an optional extra (candidate: `llama-cpp-python`, as
   qmd uses llama.cpp). Not installed in the service image. Confirm before adding.
 - SQL migrations as plain numbered `.sql` files, runnable without superuser rights.
