@@ -246,12 +246,15 @@ A normaliser is a plugin, loaded through a Python entry point, selected per inde
 
 ```python
 class Normaliser(Protocol):
-    name: str          # "none", "physics", or a third-party name
-    version: str       # changes whenever the output can change (code or lexicon)
+    name: str  # "none", "physics", or a third-party name
+    version: str  # changes whenever the output can change (code or lexicon)
+
     def normalize(self, text: str) -> str: ...
+
 
 class NormaliserFactory(Protocol):
     uses_lexicon: bool
+
     def __call__(self, lexicon: dict | None) -> Normaliser: ...
 ```
 
