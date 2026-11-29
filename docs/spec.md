@@ -217,7 +217,8 @@ Kept minimal. All of it is also available to OIDC deployments.
 - **Restricted tokens.** A token's `role_ceiling` caps every role it yields, and its
   `collection_pattern` hides every collection that does not match. Service-administrator
   powers need a token with neither restriction, so a token handed to an agent can never
-  administer the service.
+  administer the service. Likewise only an unrestricted token may create or revoke
+  tokens (`/me/tokens`); otherwise a restricted token could mint an unrestricted one.
 - **Patterns.** A grant or token pattern is a collection name, matching that collection
   only, or a prefix with `/*` (`delphi/*`), matching every collection below it but not
   `delphi` itself. There is no pattern for all collections; service administrators have
