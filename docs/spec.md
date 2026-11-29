@@ -1297,13 +1297,15 @@ Found in the review of 2026-11-27. Each needs a decision and a place in the spec
 12. ~~**Per-collection query expansion and instructions** (G12), and several group
     providers at once (G13).~~ **Decided:** G13 by 1.4 (sources per issuer, unioned and
     prefixed), G12 on 2026-11-29 by the profile's `search` part (7.5).
-13. **Identity of the chat server** (G6): token exchange for acting as a user.
+13. ~~**Identity of the chat server** (G6).~~ **Decided 2026-11-29 (8.7):** the agent passes
+    the caller's own token (a pg-retrieve token, or a JWT whose audience includes
+    pg-retrieve) to the core; no token exchange, no trusted header.
 
 The scenario walk-through behind items 8 to 13 is in `docs/design-review-2026-11-27.md`.
 
 Resolved on 2026-11-28 by sections 9 to 11 and 13: items 1 (10.2), 2 and 3 (11.5), 4
-(10.6), 6 (13.7), 8 (11.3), 9 (11.4) and 10 (10.5); on 2026-11-29 items 5 (8.7) and 12 (7.5, 1.4).
-Still open: 7 and 13.
+(10.6), 6 (13.7), 8 (11.3), 9 (11.4) and 10 (10.5); on 2026-11-29 items 5 (8.7), 12 (7.5, 1.4) and 13 (8.7).
+Still open: 7.
 
 ### 8.9 The wiki write path (decided 2026-11-28)
 
