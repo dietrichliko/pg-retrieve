@@ -620,7 +620,8 @@ without a project file:
 
 Enabled packages append their own instructions (section 8).
 
-The text is generic. Per-deployment additions (for DELPHI: the collection descriptions,
+The text is generic. Guidance for one collection comes from its profile and is
+returned by `list_collections`, never added here (7.5). Per-deployment additions (for DELPHI: the collection descriptions,
 id formats, the preference for journal versions) come from config, so the DELPHI
 specifics never sit in code.
 
@@ -631,8 +632,9 @@ Every response that contains document text carries the citation fields of 4.6.
 Enabled packages add tools and fields to `outline` (section 8).
 
 **`list_collections`** — the readable collections with description, document count,
-default index, the other indexes and their status, and the filterable metadata fields
-with example values (qmd's `metadata` discovery). No parameters.
+default index, the other indexes and their status, the filterable metadata fields
+with example values (qmd's `metadata` discovery), and the profile's `guidance` (7.5).
+No parameters.
 
 **`search`**
 
@@ -926,6 +928,7 @@ A profile is a JSON object:
 {
   "fields":    { "<name>": {"type": "...", "from": "<path>"}, ... },      // 7.3
   "aliases":   { "<scheme>": {"from": "<path>", "normalise": [...]}, ... },// 7.4
+  "search":    { "expand_prompt": "<name>", "guidance": "<text>" },     // optional, 7.5
   "wiki":      { ... }   // optional, read only by pg-retrieve-wiki
 }
 ```
@@ -999,6 +1002,24 @@ document_aliases(doc_id, scheme, value)  UNIQUE (collection_id, scheme, value)
 - **`outline`** includes the metadata (long lists truncated with their length) and the
   aliases.
 - The HTTP API accepts the same filters and alias lookups.
+
+**Per-collection wording (decided 2026-11-29, resolving 8.8 item 12).** DELPHI needs
+physics wording and MBI institute wording in one service, so the optional `search` part
+of the profile carries it:
+
+- `expand_prompt` names a prompt from the service configuration (14.5) for query
+  expansion over this collection. Prompts stay configuration, so their text is reviewed
+  with the deployment and their version reaches caches and the config hash; the profile
+  only chooses one. A name that the configuration does not define is reported by
+  `list_collections` and treated as unset.
+- `guidance` is plain text for agents (at most 2,000 characters): id formats, which
+  version of a document to prefer, what the collection holds. `list_collections` returns
+  it with the collection. It is not added to the MCP server instructions (4.3), because a
+  collection admin writes it and it must reach only readers of that collection, labelled
+  as belonging to it.
+- A search whose collections name the same prompt expands with it; collections that
+  disagree, or name none, use `search.expand.prompt`. The response states the prompt
+  name and version used (13.3).
 
 ### 7.6 Decisions taken
 
@@ -1273,15 +1294,16 @@ Found in the review of 2026-11-27. Each needs a decision and a place in the spec
 10. **Deletions** (G8): a mirror mode that deletes documents absent from the manifest.
 11. ~~Two writers (G9)~~ **Decided 2026-11-28:** for a wiki kept in Git, Git is the only
     writer to the index; see 8.9.
-12. **Per-collection query expansion and instructions** (G12), and several group providers
-    at once (G13).
+12. ~~**Per-collection query expansion and instructions** (G12), and several group
+    providers at once (G13).~~ **Decided:** G13 by 1.4 (sources per issuer, unioned and
+    prefixed), G12 on 2026-11-29 by the profile's `search` part (7.5).
 13. **Identity of the chat server** (G6): token exchange for acting as a user.
 
 The scenario walk-through behind items 8 to 13 is in `docs/design-review-2026-11-27.md`.
 
 Resolved on 2026-11-28 by sections 9 to 11 and 13: items 1 (10.2), 2 and 3 (11.5), 4
-(10.6), 6 (13.7), 8 (11.3), 9 (11.4) and 10 (10.5); on 2026-11-29 item 5 (8.7).
-Still open: 7, 12 and 13.
+(10.6), 6 (13.7), 8 (11.3), 9 (11.4) and 10 (10.5); on 2026-11-29 items 5 (8.7) and 12 (7.5, 1.4).
+Still open: 7 and 13.
 
 ### 8.9 The wiki write path (decided 2026-11-28)
 
@@ -2109,7 +2131,8 @@ The plan is the list of queries each leg runs. Every query carries a weight for 
   `search.expand.max_vec` (default 2) vector queries, and a `hyde` passage when
   `search.expand.hyde` is on (default off, CLAUDE.md), each with weight 1.
 - **Expansion backends.** `prompt` (a small chat model with instructions; the prompt text
-  is configuration with a version) or `qmd` (the query-expansion model, local or served).
+  is configuration with a version, chosen per collection by the profile, 7.5) or `qmd`
+  (the query-expansion model, local or served).
   Both return typed lines, `lex: ...`, `vec: ...`, `hyde: ...`, parsed the same way;
   unknown lines are ignored. Results are cached by backend, model, prompt version and
   query. A timeout (`search.expand.timeout_ms`, default 3000) or a parse failure falls
@@ -2419,7 +2442,7 @@ search:
     enabled: false
     backend: prompt                   # or qmd
     model: null                       # a name from models.chat
-    prompt: default                   # a prompt name (14.5)
+    prompt: default                   # a prompt name (14.5); profiles may choose another (7.5)
     max_lex: 2
     max_vec: 2
     hyde: false
