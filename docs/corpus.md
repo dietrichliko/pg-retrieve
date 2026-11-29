@@ -74,6 +74,11 @@ carries `prov[].page_no` and a character span. Two ways to get page ranges on ch
 Until one of the two exists, chunks carry heading path and character offsets, and page
 provenance is reported as unknown rather than guessed.
 
+Decided 2026-11-29 (`docs/spec.md` 10.7 and A.3): the core only takes a `pages` map. Route 1
+uses the marker convention of 10.7, converted by the client; route 2 lives in
+`pg-retrieve-delphi`. Still to agree with the upstream repository: that it emits
+`<!-- page: N -->` (or the plain `page_break_placeholder` set to `<!-- page-break -->`).
+
 ## What the existing qmd indexes tell us
 
 Both indexes were built on a T4 on 2026-10-16 over the six Markdown categories plus the

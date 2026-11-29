@@ -1257,8 +1257,9 @@ Found in the review of 2026-11-27. Each needs a decision and a place in the spec
    metadata only and never embedded. Decide which; the second is simpler.
 6. **`expand_hits` and evaluation.** It needs a per-request switch and its own score
    component, like the other stages, so the evaluation can compare with and without it.
-7. **Page provenance** for citations stays open until page markers or the Docling JSON
-   fallback are decided (CLAUDE.md "Page markers").
+7. **Page provenance.** Resolved 2026-11-29: the core takes a `pages` map, markers are
+   a client-side convention (10.7), and the Docling JSON fallback belongs to the
+   deployment package (A.3).
 8. **Hit metadata and full text** (review G2, G3): `search` and `get_chunk` should return
    named profile fields (licence, source URL) and optionally the full chunk text.
 9. **Superseded chunks** (G4): a chunk id that no longer exists must return a
@@ -1375,8 +1376,7 @@ document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
 - **`pages`** maps characters to PDF pages: a list of `{"page": 12, "start": 3120}` with
   `start` a character offset into `text`, ascending, supplied by the client. `NULL` means
   unknown. The core does not know how a corpus produces it; page markers in the
-  Markdown or a Docling JSON are the ingestion chain's business (CLAUDE.md "Page
-  markers"). A chunk's `page_start` and `page_end` are the pages of its first and last
+  Markdown (10.7) or a Docling JSON (A.3) are the ingestion chain's business. A chunk's `page_start` and `page_end` are the pages of its first and last
   character, or `NULL` when `pages` is `NULL`, never guessed.
 - **`chunks`** of all indexes share one table (6.3). `part` is `text` or `table` (5.2).
   `doc_version` is the version the chunk was cut from.
@@ -1527,6 +1527,35 @@ it walks the directory the user names, uses the relative path without extension 
 prunes. It reads no sidecars and knows no corpus. Corpus-specific chains (8.6) use the
 same client library, `pg_retrieve.client`, and the same endpoints.
 
+**Page markers (decided 2026-11-29).** The server never parses page markers; it takes the
+`pages` map of 9.2. The client library provides `pg_retrieve.client.pages_from_markers(text)`,
+which turns markers in Markdown into that map, and the generic CLI applies it to every
+file. The convention, so that exporters have something to aim for:
+
+- A marker is a whole line, an HTML comment: `<!-- page: 12 -->`, which starts PDF page 12
+  and is valid for all text up to the next marker. The numbered form is preferred because
+  it survives excerpts and pages without text.
+- The unnumbered form `<!-- page-break -->` is what a plain Docling export with
+  `page_break_placeholder` produces. It separates two pages and is counted from
+  `first_page` (default 1, from the frontmatter key `source.first_page` when present).
+  Text before the first numbered marker is page `first_page`.
+- Page numbers are PDF page indexes counted from 1, not printed page labels. Mixed forms
+  in one file, a number that goes backwards, or an unparsable marker fail the file with
+  its line number; nothing is guessed.
+- The client removes the marker lines from the text before sending it. With a marker line
+  that has a blank line on both sides, one of the two blank lines goes too, so paragraph
+  structure is unchanged. `pages[].start` offsets refer to the text as sent and stored, so
+  chunks, vectors and the lexical index never see a marker.
+- Files without markers send no `pages`; their pages are `null`.
+
+A consequence to know: line numbers (4.6) count the stored text, so for a file with
+markers they differ from the line numbers of the exported file. Citations by line made
+against the old, marker-free DELPHI files stay valid, because those files are ingested
+as they are.
+
+Corpus-specific ways to produce `pages` (such as reading Docling JSON provenance) belong to
+the deployment package, which posts `pages` directly (A.3).
+
 ### 10.8 Scheduled ingestion
 
 The service has no scheduler and runs no ingestion of its own. Keeping a collection
@@ -1590,6 +1619,8 @@ owns the text of a document, and metadata comes from the same job or through it.
   2026-11-28, resolving 8.8 item 10).
 - Whole-document write with a version check is part of the core API (resolving 8.8 item 1).
 - The change feed is a core endpoint (resolving 8.8 item 4).
+- Page provenance reaches the core only as the `pages` map; markers are a client-side
+  convention (10.7), never parsed by the server (decided 2026-11-29, resolving 8.8 item 7).
 
 ## 11. HTTP API
 
@@ -2565,3 +2596,10 @@ notes without every collaboration paper.
   person ids are kept in the metadata as delivered but are not declared fields.
 - With pg-retrieve-wiki enabled, it also posts results, limits, authors and references as
   pg-retrieve-wiki specifies (carried over from `docs/spec-knowledge.md` appendix A.3).
+- **Pages.** Preferred source: page markers added upstream at export (10.7); the generic
+  client converts them. Fallback until they exist: `pg-retrieve-delphi` reads the Docling
+  JSON next to the Markdown, finds each text item's page (`prov[].page_no`) and maps it to
+  a character offset in the Markdown by matching the item's text in order, and posts the
+  result as `pages`. Items that cannot be matched are reported, and the document gets no
+  `pages` rather than a guessed one. Both routes give the same map, so the choice can be
+  checked by running both on a sample.
