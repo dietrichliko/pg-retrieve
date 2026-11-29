@@ -7,6 +7,8 @@ license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
 dependencies = [
     "psycopg[binary]>=3.2",
+    "pydantic>=2.10",
+    "pyyaml>=6",
 ]
 
 [project.scripts]
@@ -25,6 +27,7 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "N", "PT"]
 
 [tool.mypy]
 strict = true
+plugins = ["pydantic.mypy"]
 files = ["src", "tests"]
 
 [tool.pytest.ini_options]
@@ -49,4 +52,5 @@ dev = [
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",
     "ruff>=0.17.5",
+    "types-pyyaml>=6.0.12.20261122",
 ]

@@ -1,0 +1,51 @@
+# Example configuration (docs/spec.md 14.8). Copy, adapt, and point PG_RETRIEVE_CONFIG at it.
+# Every key is optional; omitted keys take the defaults of spec 14.4. CERN, the reference
+# deployment, is shown in comments; nothing here is a default in code.
+# The database connection comes from the libpq variables (PGHOST, PGUSER, PGPASSWORD, ...).
+
+database:
+  schema: pg_retrieve
+  migrate: check                    # production: migrate with `pg-retrieve migrate` first
+
+auth:
+  providers: [token, oidc]
+  issuers:
+    sso:
+      discovery: ${OIDC_DISCOVERY_URL}
+      # CERN: https://auth.cern.ch/auth/realms/cern/.well-known/openid-configuration
+      audience: pg-retrieve
+      username_claim: preferred_username  # CERN: cern_upn
+      groups:
+        - source: claim
+          path: groups
+          prefix: "sso:"
+        # CERN e-groups through the directory:
+        # - source: ldap
+        #   url: ldaps://xldap.cern.ch
+        #   base_dn: OU=e-groups,OU=Workgroups,DC=cern,DC=ch
+        #   prefix: "egroup:"
+        #   nested: true
+  admins: ["local:admin"]
+
+models:
+  endpoints:
+    gateway:
+      base_url: ${MODEL_BASE_URL}     # CERN: https://aigw.cern.ch/
+      api_key_secret: PGR_MODEL_API_KEY
+  embedding:
+    gemma:
+      backend: openai
+      endpoint: gateway
+      model: embeddinggemma-300m
+      repository: google/embeddinggemma-300m
+      revision: unverified            # what the compatibility check matched (14.9)
+      dimension: 768
+      query_prefix: "task: search result | query: "
+      document_prefix: "title: none | text: "
+      max_input_tokens: 2048
+
+index:
+  defaults:
+    embedding: gemma
+    normaliser: physics
+    lexicon: physics@latest

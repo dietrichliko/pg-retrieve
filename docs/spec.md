@@ -2378,7 +2378,10 @@ In increasing priority:
    `${NAME:-default}`; a reference to an unset variable without default is an error.
 3. **Environment overrides** for any key, as `PGR_` plus the key path in capitals with
    `__` between levels: `PGR_SEARCH__RRF__K=40`. Meant for tests and quick changes, not
-   as the main way to configure.
+   as the main way to configure. Only variables with `__` are overrides, since every
+   top-level key is a section; `PGR_MODEL_API_KEY` is therefore a secret, never a key.
+   The value is read as YAML (`40`, `true`, `[a, b]`). An override whose section does
+   not exist is an error, like an unknown key in the file.
 4. **Secrets** by name, each from an environment variable or, with the suffix `_FILE`,
    from a file (a mounted Kubernetes secret): `PGR_MODEL_API_KEY` or
    `PGR_MODEL_API_KEY_FILE`. The configuration refers to a secret by name
@@ -2463,11 +2466,17 @@ database:
   pool_max: 10
   statement_timeout_ms: 30000         # default for statements outside search
 
-auth:                                 # section 1.10
-  providers: [token]
-  groups: [static]
-  admins: []
-  group_cache_ttl: 300
+auth:                                 # sections 1.3, 1.4, 1.10
+  providers: [token]                  # token, oidc, header; tried in order
+  issuers: {}                         # name: {discovery, audience, name_claim, email_claim,
+                                      #        username_claim, groups: [...]} (1.10)
+  groups: [static]                    # sources for principals without an issuer (1.4)
+  static_file: null                   # YAML group mapping for the static source
+  header_name: X-Forwarded-User       # the subject header of the header provider (1.3)
+  admins: []                          # principals and groups (1.2)
+  group_cache_ttl: 300                # seconds
+  claim_max_age: 604800               # seconds
+  lookup_stale_max: 86400             # seconds
 
 index:
   defaults:                           # for the default index of a new collection (3.3)
@@ -2512,7 +2521,7 @@ search:
     enabled: false
     backend: prompt                   # or qmd
     model: null                       # a name from models.chat
-    prompt: default                   # a prompt name (14.5); profiles may choose another (7.5)
+    prompt: expand_default            # a prompt name (14.5); profiles may choose another (7.5)
     max_lex: 2
     max_vec: 2
     hyde: false
@@ -2521,7 +2530,7 @@ search:
     enabled: false
     backend: llm                      # or cross-encoder
     model: null                       # models.chat for llm, a local model for cross-encoder
-    prompt: default
+    prompt: rerank_default
     max_chars: 2000
     concurrency: 4
     timeout_ms: 5000
@@ -2559,8 +2568,9 @@ prompts:
 ```
 
 The name and version, not the text, go into caches (13.3, 13.8) and the config hash, so
-changing a prompt means changing its version. A prompt referenced by a stage but not
-defined is a start-up error.
+changing a prompt means changing its version. A prompt referenced by an enabled stage
+but not defined is a start-up error. The package ships `expand_default` and
+`rerank_default` with the stages that use them (13.3, 13.8).
 
 ### 14.6 The config hash and `/info`
 
@@ -2597,8 +2607,12 @@ replaced by these when the configuration is implemented.
 
 ### 14.9 Open points
 
-1. **pydantic-settings** is confirmed as the loader (2026-11-28), with PyYAML for the file.
-   The `${NAME}` references and the secrets by name are a small addition on top of it.
+1. **Loader.** pydantic-settings was confirmed on 2026-11-28 but dropped on 2026-11-29 when
+   the loader was written: its environment source parses JSON rather than YAML, accepts
+   single-level variables, ignores unknown sections and always reads `os.environ`, so
+   every rule of 14.2 had to bypass it. The loader is Pydantic models plus PyYAML and
+   about a hundred lines for the file, the `${NAME}` references, the overrides and
+   the secrets.
 2. **Fingerprint of gateway models.** The gateway does not document the revision,
    pooling or normalisation it serves (`docs/cern-infrastructure.md`). Until it does, the
    `repository` and `revision` of a gateway model are what the compatibility check
