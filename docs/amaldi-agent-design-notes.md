@@ -85,6 +85,69 @@ section 8.6). Section 1 says which requirement lands where.
   chunks; truncate or replace verbatim runs above about 20 to 25 words from non-open
   sources. The prompt also says: paraphrase, quote restricted sources only briefly with
   citation and DOI link.
+- Attribution for `cc-by` sources (2026-11-29). CC-BY requires naming the rights holder,
+  the source and the licence, and marking changes, whenever text is reproduced or
+  adapted; `cc0` requires nothing. A pointer (document id, pages, title, link) is no use
+  of the text, and facts and numbers in the agent's own words are not protected, so
+  neither needs attribution under the licence. Rule: the output guard, which already
+  measures verbatim overlap per source, adds an attribution line next to the citation
+  (for example "© CERN, CC BY 4.0") when the overlap with a `cc-by` source passes a
+  threshold. Simpler alternative: add the line to every citation of a `cc-by` source,
+  which is always correct. The public site puts the line on every full page of a `cc-by`
+  document. General reading of the licence, not legal advice; the DELPHI or CERN side
+  may prefer one variant.
+- Offering a whole converted document (2026-11-29). Converting a PDF to Markdown copies
+  and changes the text, so offering the Markdown file is sharing the work. `cc0`: allowed,
+  nothing required, a pointer to the original still recommended. `cc-by`: allowed with
+  rights holder, title, link to the original, licence with link, and a note of the
+  changes. `publisher` and `unknown`: not offered publicly; only snippets and pointers.
+  Every offered file starts with a header block, so the information travels with a
+  download, for example: "Source: CDS record 2629254, https://cds.cern.ch/record/2629254
+  (PDF). © CERN, CC BY 4.0. Converted from PDF to Markdown by AMALDI (Docling, OCR and
+  symbol corrections); may contain conversion errors. The PDF is authoritative." The core
+  returns stored text unchanged; the agent, the chat UI and the public site add the
+  block, and so does the knowledge-base repository if it publishes the files.
+- Preprints and published versions (2026-11-29). Many DELPHI papers exist as a CERN
+  preprint (CERN-PPE, CERN-EP), often on arXiv, and as a journal article. The pointer
+  always names the version of record (journal reference and DOI) and says which version
+  the text is (for example "text of preprint CERN-EP/2000-012; published in Eur. Phys.
+  J. C 18 (2000) 203, DOI ..."). Rights follow the version the text comes from, not the
+  journal version:
+  - CERN preprints: checked on six DELPHI publication records on CDS (2026-11-29). The
+    records from 1983 to 1999 (CERN-EP-INT, CERN-PPE, CERN-OPEN numbers; Phys. Lett. B
+    and Z. Phys. C articles) carry no licence and no copyright statement. The 2003
+    record (CERN-EP-2003-015, Phys. Lett. B 565) says CC-BY-3.0 with "Published by
+    Elsevier B.V.". So there is no general rule for CERN preprints: the licence comes
+    from each record (MARC 540), and a record without one stays `unknown`. A CDS record
+    can hold both the preprint and the published file; which file the corpus copy is
+    decides which statement applies.
+  - Journal versions: publisher copyright, unless the article is open access under a
+    licence (for example SCOAP3 articles under CC BY); the INSPIRE or publisher record
+    says which.
+  - arXiv versions: the licence is chosen per submission and recorded on the arXiv
+    record. The default arXiv licence only allows arXiv to distribute the paper, so it
+    counts as `publisher` for reuse; CC BY and CC0 submissions map to `cc-by` and `cc0`,
+    the CC BY-NC and BY-SA variants to `unknown` until a policy for them exists. The
+    pointer names the arXiv id with its version (for example `hep-ex/0003002v1`).
+  Which version each corpus document is (the `source.pdf` names `__cds`, so mostly the
+  CDS copy) must be recorded by the catalogue step, so the rule can tell them apart.
+- Which version to convert (2026-11-29): the version of record when it is open access,
+  otherwise the preprint.
+  - Open access means an open licence on the article (for example CC BY), as stated by
+    the INSPIRE record, the CDS record or the publisher. Free to read under a publisher's
+    own user licence (such as an open archive) does not count.
+  - Values can change in refereeing. A citation from a preprint text says "preprint;
+    values may differ from the published version" next to the pointer to the version of
+    record. Cards extracted from a preprint carry the preprint's values, and HEPData
+    usually holds the published ones, so a mismatch in the HEPData comparison may be a
+    version difference rather than an extraction error.
+  - The rule picks the better text, not an open one: the CERN preprints checked from
+    1983 to 1999 state no licence, so their `rights` stays `unknown`.
+  - The choice is made upstream, in the knowledge-base repository's catalogue and
+    conversion step, which records per document the version of the text (`preprint` or
+    `published`), the licence of that version, and the journal reference and DOI of the
+    version of record. `pg-retrieve-delphi` passes them through. Switching a paper to
+    its published version changes the text, so the service replaces and re-embeds it.
 
 ### Public Quartz site (GitLab Pages CI)
 
