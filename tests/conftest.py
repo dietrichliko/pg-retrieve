@@ -11,10 +11,18 @@ from __future__ import annotations
 import os
 import uuid
 from collections.abc import Iterator
+from typing import Any
 
 import psycopg
 import pytest
+from fastapi.testclient import TestClient
+from helpers import Cli, token_for
 from psycopg import sql
+
+from pg_retrieve import cli
+from pg_retrieve.app import create_app
+from pg_retrieve.config import Config
+from pg_retrieve.telemetry import setup_telemetry
 
 REQUIRED_KEYS = ("host", "port", "user", "dbname", "sslmode")
 
@@ -52,3 +60,54 @@ def schema(conn: psycopg.Connection) -> Iterator[str]:
     name = f"t_{uuid.uuid4().hex[:12]}"
     yield name
     conn.execute(sql.SQL("DROP SCHEMA IF EXISTS {} CASCADE").format(sql.Identifier(name)))
+
+
+# the service with authentication -------------------------------------------------------
+
+
+@pytest.fixture
+def config_overrides() -> dict[str, Any]:
+    """Extra configuration for `client`; a test module overrides this fixture."""
+    return {}
+
+
+@pytest.fixture
+def client(schema: str, test_dsn: str, config_overrides: dict[str, Any]) -> Iterator[TestClient]:
+    """The service on a fresh schema; `root` and the group `local:ops` are admins."""
+    base: dict[str, Any] = {
+        "database": {"schema": schema},
+        "auth": {"admins": ["root", "local:ops"]},
+    }
+    config = Config.model_validate(_merge(base, config_overrides))
+    tel = setup_telemetry(config, {})
+    with TestClient(create_app(config, conninfo=test_dsn, telemetry=tel)) as c:
+        yield c
+    tel.shutdown()
+
+
+def _merge(base: dict[str, Any], top: dict[str, Any]) -> dict[str, Any]:
+    out = dict(base)
+    for k, v in top.items():
+        out[k] = _merge(out[k], v) if isinstance(v, dict) and isinstance(out.get(k), dict) else v
+    return out
+
+
+@pytest.fixture
+def run_cli(
+    client: TestClient, schema: str, test_dsn: str, capsys: pytest.CaptureFixture[str]
+) -> Cli:
+    """Run `pg-retrieve auth ...` against the test schema; returns its output."""
+
+    def run(*args: str) -> str:
+        capsys.readouterr()
+        code = cli.main(["auth", "--dsn", test_dsn, "--schema", schema, *args])
+        out = capsys.readouterr()
+        assert code == 0, out.err
+        return out.out.strip()
+
+    return run
+
+
+@pytest.fixture
+def root(run_cli: Cli) -> str:
+    return token_for(run_cli, "root")

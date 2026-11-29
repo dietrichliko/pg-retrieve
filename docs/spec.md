@@ -1551,6 +1551,37 @@ lexical data and aliases, and writes a change-feed row. An `If-Match` header wit
 `version` makes it conditional. `POST /collections/{c}/documents:delete` takes a list of
 ids, for pruning (10.5).
 
+**Details (decided 2026-11-29, when implementing writes):**
+
+- **Frontmatter** is a YAML mapping between a first line `---` and the next line `---`
+  (or `...`). YAML dates and timestamps become ISO 8601 strings, so the stored JSON is
+  plain. A header that is not a mapping counts as unparsable (9.2).
+- **Title**: `metadata.title` when it is a non-empty string, else the first level-1
+  ATX heading (`# ...`) after the frontmatter, else the `doc_id`.
+- **Origin.** The body may carry `"origin": "ingest"` (default `"api"`); ingestion
+  clients send it, so `outline` can tell an ingested paper from a note written through
+  the API (4.6).
+- **Profile.** Fields and aliases are derived with the collection's profile (7.2); a
+  collection without one uses the built-in `generic`.
+- **Field types** accept the obvious spellings and reject the rest as a profile error:
+  `keyword` a string, number or boolean (stored as a string); `keyword[]` and
+  `person[]` a list of those, or a single one as a list of one; `int` an integer or a
+  string of digits; `date` a date or an ISO 8601 string, stored as `YYYY-MM-DD`; `text` a
+  string. A field absent from the metadata is absent from `fields`, not an error.
+- **Aliases from the payload** are `scheme:value` strings. A scheme the profile declares
+  gets that scheme's normalisation; any other is stored as given (trimmed). A value that
+  another document of the collection holds is an alias conflict (7.4).
+- **Pages** must have ascending `start` offsets within the text and pages from 1; anything
+  else is a 422.
+- **Conditional writes.** `if_version` on `PUT` and `If-Match` on `DELETE` both answer a
+  mismatch with 409 and the current `version`; a `DELETE` of a missing document is 404.
+- **Pruning.** `documents:delete` takes `{"doc_ids": [...], "force": false}` and applies the
+  guard of 10.5: more than `ingest.prune_max_fraction` of the collection is refused (409)
+  without `force`. Ids that do not exist are reported, not an error.
+- **Listing for synchronisation.** `GET /collections/{c}/documents?fields=hash` returns
+  `doc_id`, `version` and `metadata_hash` per document in `doc_id` order, paged with
+  `limit` (default 1,000, at most 10,000) and an opaque `cursor`.
+
 ### 10.3 Index states and visibility
 
 Per document and index, `state` is one of:
@@ -1759,7 +1790,10 @@ owns the text of a document, and metadata comes from the same job or through it.
 | UI | `GET /ui/me` (1.7) | any |
 
 Documents are addressed by `doc_id` or alias (`scheme:value`) wherever 7.4 says so; a
-`doc_id` that is also a valid alias form is read as an id first.
+`doc_id` that is also a valid alias form is read as an id first. Alias values may contain
+`/` (DOIs), so the reading endpoints take the rest of the path as the reference
+(`/collections/delphi/notes/documents/doi:10.1016/0370-2693(96)00001-x`); this stays
+unambiguous because `documents` is a reserved segment (1.7).
 
 ### 11.3 Search
 

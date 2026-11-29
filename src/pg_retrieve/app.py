@@ -26,7 +26,7 @@ from psycopg_pool import AsyncConnectionPool, PoolTimeout
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import pg_retrieve
-from pg_retrieve.api import errors
+from pg_retrieve.api import documents, errors
 from pg_retrieve.api.deps import CallerDep, Service, ServiceDep
 from pg_retrieve.api.routes import router
 from pg_retrieve.auth.store import StaticSource
@@ -87,6 +87,7 @@ def create_app(
     )
     app.add_middleware(TraceMiddleware, tracer=tel.tracer)
     errors.install(app)
+    app.include_router(documents.router)  # before the routes ending in {name:path}
     app.include_router(router)
 
     @app.get("/health")

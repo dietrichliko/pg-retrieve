@@ -144,7 +144,7 @@ def _collection_out(c: store.Collection, role: Role) -> dict[str, Any]:
     }
 
 
-async def _require(
+async def require(
     svc: Service, conn: ConnDep, who: Caller, name: str, role: Role, action: str
 ) -> tuple[store.Collection, Role]:
     """404 when the collection is invisible, 403 when the role is too low (1.5)."""
@@ -187,7 +187,7 @@ async def create_collection(
 async def collection_grants(
     name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep
 ) -> dict[str, Any]:
-    await _require(svc, conn, who, name, Role.ADMIN, "grants.list")
+    await require(svc, conn, who, name, Role.ADMIN, "grants.list")
     grants = [g for g in await store.list_grants(conn) if matches(g.pattern, name)]
     return {"grants": [_grant_out(g, inherited=g.pattern != name) for g in grants]}
 
@@ -202,7 +202,7 @@ class GrantRequest(Body):
 async def grant_on_collection(
     name: str, body: GrantRequest, who: CallerDep, conn: ConnDep, svc: ServiceDep
 ) -> dict[str, Any]:
-    await _require(svc, conn, who, name, Role.ADMIN, "grant.put")
+    await require(svc, conn, who, name, Role.ADMIN, "grant.put")
     grant = await store.put_grant(
         conn, body.subject_kind, body.subject, name, Role.parse(body.role), who.principal_id
     )
@@ -214,7 +214,7 @@ async def grant_on_collection(
 async def revoke_on_collection(
     name: str, grant_id: int, who: CallerDep, conn: ConnDep, svc: ServiceDep
 ) -> Response:
-    await _require(svc, conn, who, name, Role.ADMIN, "grant.delete")
+    await require(svc, conn, who, name, Role.ADMIN, "grant.delete")
     existing = {g.id: g for g in await store.list_grants(conn)}
     grant = existing.get(grant_id)
     if grant is None or grant.pattern != name:
@@ -226,13 +226,13 @@ async def revoke_on_collection(
 
 @router.get("/collections/{name:path}")
 async def get_collection(name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> Any:
-    coll, role = await _require(svc, conn, who, name, Role.READ, "collection.get")
+    coll, role = await require(svc, conn, who, name, Role.READ, "collection.get")
     return _collection_out(coll, role)
 
 
 @router.delete("/collections/{name:path}", status_code=204)
 async def delete_collection(name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> Response:
-    coll, _ = await _require(svc, conn, who, name, Role.ADMIN, "collection.delete")
+    coll, _ = await require(svc, conn, who, name, Role.ADMIN, "collection.delete")
     await conn.execute("DELETE FROM collections WHERE id = %s", (coll.id,))
     await store.audit(conn, who.principal_id, "collection.delete", "ok", collection=name)
     return Response(status_code=204)

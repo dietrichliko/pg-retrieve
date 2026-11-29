@@ -1,69 +1,14 @@
 from __future__ import annotations
 
-import contextlib
-from collections.abc import Callable, Iterator
 from typing import Any
 
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
+from helpers import Cli, h, make_collection, token_for
 from psycopg import sql
 
-from pg_retrieve import cli
-from pg_retrieve.app import create_app
-from pg_retrieve.config import Config
-from pg_retrieve.telemetry import setup_telemetry
-
 pytestmark = pytest.mark.db
-
-Cli = Callable[..., str]
-
-
-@pytest.fixture
-def client(schema: str, test_dsn: str) -> Iterator[TestClient]:
-    config = Config.model_validate(
-        {"database": {"schema": schema}, "auth": {"admins": ["root", "local:ops"]}}
-    )
-    tel = setup_telemetry(config, {})
-    with TestClient(create_app(config, conninfo=test_dsn, telemetry=tel)) as c:
-        yield c
-    tel.shutdown()
-
-
-@pytest.fixture
-def run_cli(
-    client: TestClient, schema: str, test_dsn: str, capsys: pytest.CaptureFixture[str]
-) -> Cli:
-    """Run `pg-retrieve auth ...` against the test schema; returns its output."""
-
-    def run(*args: str) -> str:
-        capsys.readouterr()
-        code = cli.main(["auth", "--dsn", test_dsn, "--schema", schema, *args])
-        out = capsys.readouterr()
-        assert code == 0, out.err
-        return out.out.strip()
-
-    return run
-
-
-def token_for(run_cli: Cli, subject: str, *extra: str) -> str:
-    with contextlib.suppress(AssertionError):  # the principal may exist
-        run_cli("principal", "create", subject)
-    return run_cli("token", "create", subject, "--label", "test", *extra).splitlines()[0]
-
-
-def h(token: str) -> dict[str, str]:
-    return {"Authorization": f"Bearer {token}"}
-
-
-@pytest.fixture
-def root(run_cli: Cli) -> str:
-    return token_for(run_cli, "root")
-
-
-def make_collection(client: TestClient, root: str, name: str) -> None:
-    r = client.post("/collections", json={"name": name, "description": name}, headers=h(root))
-    assert r.status_code == 201, r.text
 
 
 # authentication ---------------------------------------------------------------------------

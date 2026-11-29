@@ -1,0 +1,224 @@
+"""Document endpoints (docs/spec.md 10.2, 10.5, 10.6, 11.2).
+
+Registered before the collection routes: `{name:path}` would otherwise swallow
+`<collection>/documents/<id>`.
+"""
+
+from __future__ import annotations
+
+from typing import Annotated, Any, Literal
+
+from fastapi import APIRouter, Header, Path, Query, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from pg_retrieve.api.deps import CallerDep, ConnDep, ServiceDep
+from pg_retrieve.api.errors import ApiError, not_found
+from pg_retrieve.api.routes import require
+from pg_retrieve.auth import store as auth_store
+from pg_retrieve.auth.model import Role
+from pg_retrieve.documents import store
+from pg_retrieve.documents.store import DocumentError, PutRequest
+
+router = APIRouter()
+
+DOC_ID = r"^[A-Za-z0-9._:-]+$"
+SHA256 = r"^[0-9a-f]{64}$"
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Page(Body):
+    page: int
+    start: int
+
+
+class DocumentBody(Body):
+    text: str
+    metadata: dict[str, Any] | None = None
+    aliases: list[str] | None = None
+    pages: list[Page] | None = None
+    source: dict[str, Any] | None = None
+    if_version: str | None = Field(None, pattern=SHA256)
+    fill: Literal["server", "none"] = "server"
+    origin: Literal["api", "ingest"] = "api"
+
+
+def _error(exc: DocumentError) -> ApiError:
+    return ApiError(exc.status, exc.error, exc.message, exc.detail)
+
+
+@router.put("/collections/{name:path}/documents/{doc_id}")
+async def put_document(
+    name: str,
+    doc_id: Annotated[str, Path(pattern=DOC_ID, max_length=300)],
+    body: DocumentBody,
+    who: CallerDep,
+    conn: ConnDep,
+    svc: ServiceDep,
+) -> dict[str, Any]:
+    coll, _ = await require(svc, conn, who, name, Role.WRITE, "document.put")
+    req = PutRequest(
+        text=body.text,
+        metadata=body.metadata,
+        aliases=body.aliases,
+        pages=[p.model_dump() for p in body.pages] if body.pages is not None else None,
+        source=body.source,
+        if_version=body.if_version,
+        origin=body.origin,
+    )
+    try:
+        result = await store.put(
+            conn, coll.id, doc_id, req, who.principal_id, svc.config.ingest.max_chars
+        )
+    except DocumentError as exc:
+        raise _error(exc) from exc
+    return {
+        "collection": name,
+        "doc_id": result.doc_id,
+        "version": result.version,
+        "metadata_hash": result.metadata_hash,
+        "changed": result.changed,
+        "created": result.created,
+        "warnings": result.warnings,
+        "indexes": {},  # filled once indexes exist (10.3)
+    }
+
+
+@router.delete("/collections/{name:path}/documents/{doc_id}", status_code=204)
+async def delete_document(
+    name: str,
+    doc_id: str,
+    who: CallerDep,
+    conn: ConnDep,
+    svc: ServiceDep,
+    if_match: Annotated[str | None, Header()] = None,
+) -> Response:
+    coll, _ = await require(svc, conn, who, name, Role.WRITE, "document.delete")
+    try:
+        await store.delete(conn, coll.id, doc_id, who.principal_id, _etag(if_match))
+    except DocumentError as exc:
+        raise _error(exc) from exc
+    return Response(status_code=204)
+
+
+class DeleteMany(Body):
+    doc_ids: list[str] = Field(max_length=100_000)
+    force: bool = False
+
+
+@router.post("/collections/{name:path}/documents:delete")
+async def delete_documents(
+    name: str, body: DeleteMany, who: CallerDep, conn: ConnDep, svc: ServiceDep
+) -> dict[str, Any]:
+    coll, _ = await require(svc, conn, who, name, Role.WRITE, "document.delete_many")
+    try:
+        return await store.delete_many(
+            conn,
+            coll.id,
+            body.doc_ids,
+            who.principal_id,
+            svc.config.ingest.prune_max_fraction,
+            body.force,
+        )
+    except DocumentError as exc:
+        raise _error(exc) from exc
+
+
+class ManifestEntry(Body):
+    doc_id: str
+    version: str
+    metadata_hash: str
+
+
+class DiffBody(Body):
+    manifest: list[ManifestEntry] = Field(max_length=1_000_000)
+    allow_prune: bool = False
+
+
+@router.post("/collections/{name:path}/diff")
+async def diff(
+    name: str, body: DiffBody, who: CallerDep, conn: ConnDep, svc: ServiceDep
+) -> dict[str, Any]:
+    coll, _ = await require(svc, conn, who, name, Role.WRITE, "document.diff")
+    entries = [(e.doc_id, e.version, e.metadata_hash) for e in body.manifest]
+    return await store.diff(
+        conn, coll.id, entries, body.allow_prune, svc.config.ingest.prune_max_fraction
+    )
+
+
+@router.get("/collections/{name:path}/documents/{ref:path}")  # DOIs contain "/"
+async def get_document(
+    name: str, ref: str, who: CallerDep, conn: ConnDep, svc: ServiceDep
+) -> dict[str, Any]:
+    coll, _ = await require(svc, conn, who, name, Role.READ, "document.get")
+    doc = await store.find(conn, coll.id, ref)
+    if doc is None:
+        raise not_found("document")
+    return {
+        "collection": name,
+        "doc_id": doc["doc_id"],
+        "title": doc["title"],
+        "version": doc["version"],
+        "metadata_hash": doc["metadata_hash"],
+        "metadata": doc["metadata"],
+        "fields": doc["fields"],
+        "aliases": doc["aliases"],
+        "source": doc["source"],
+        "pages": doc["pages"],
+        "n_lines": doc["n_lines"],
+        "n_chars": doc["n_chars"],
+        "n_pages": doc["n_pages"],
+        "origin": doc["origin"],
+        "created_at": doc["created_at"],
+        "updated_at": doc["updated_at"],
+        "text": doc["text"],
+    }
+
+
+@router.get("/collections/{name:path}/documents")
+async def list_documents(
+    name: str,
+    who: CallerDep,
+    conn: ConnDep,
+    svc: ServiceDep,
+    limit: Annotated[int, Query(ge=1, le=10_000)] = 1000,
+    cursor: str | None = None,
+    fields: str | None = None,
+) -> dict[str, Any]:
+    coll, _ = await require(svc, conn, who, name, Role.READ, "document.list")
+    if fields not in (None, "hash"):
+        raise ApiError(422, "invalid", "fields: only 'hash' is supported so far")
+    try:
+        after = store.decode_cursor(cursor) if cursor else None
+    except DocumentError as exc:
+        raise _error(exc) from exc
+    rows, nxt = await store.listing(conn, coll.id, limit, after)
+    return {"documents": rows, "next": nxt}
+
+
+@router.get("/changes")
+async def changes(
+    who: CallerDep,
+    conn: ConnDep,
+    collection: str | None = None,
+    after: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=1, le=1000)] = 100,
+) -> dict[str, Any]:
+    visible = await auth_store.visible_collections(conn, who)
+    if collection is not None:
+        if collection not in visible:
+            raise not_found("collection")
+        scope = {visible[collection][0].id: collection}
+    else:
+        scope = {c.id: n for n, (c, _) in visible.items()}
+    rows, nxt = await store.changes(conn, scope, after, limit)
+    return {"changes": rows, "next": nxt}
+
+
+def _etag(value: str | None) -> str | None:
+    """`If-Match: "<version>"` or a bare version."""
+    if value is None:
+        return None
+    return value.strip().strip('"')
