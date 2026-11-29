@@ -2485,6 +2485,7 @@ mcp:
 telemetry:                            # section 15; the exporter uses the OTEL_* variables
   capture_content: false              # query and prompt text in spans and logs (15.5)
   metrics: true
+  logs: false                         # also export logs over OTLP (15.4)
 
 extensions:
   enabled: []                         # entry point names of in-process packages (8)
@@ -2615,7 +2616,9 @@ the model endpoint, and back.
 ### 15.4 Logs
 
 - One JSON object per line on standard output (`server.log_format: json`), or text for
-  local development. Fields: time, level, logger, message, `trace_id`, `span_id`,
+  local development. With `telemetry.logs` on and an OTLP logs endpoint configured, the
+  same records are also exported through OTLP, for platforms that collect logs that way
+  rather than from standard output. Fields: time, level, logger, message, `trace_id`, `span_id`,
   principal id, route, status and duration where they apply.
 - One access line per request. Model-call failures, degraded stages, migrations, index
   state changes and start-up checks (14.3, 14.7) are logged with the same ids as their
@@ -2639,12 +2642,15 @@ responsible for that; `/info` reports the setting so an evaluation knows it.
   `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` (credentials, a secret),
   `OTEL_SERVICE_NAME` (default `pg-retrieve`), `OTEL_RESOURCE_ATTRIBUTES` (deployment
   name, environment) and `OTEL_TRACES_SAMPLER`. No exporter endpoint means no export.
-- The service's own keys are only `telemetry.capture_content` and `telemetry.metrics`
-  (14.4). Neither enters the config hash (14.6).
+- Each signal can go to its own receiver with the per-signal variables
+  (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `..._METRICS_ENDPOINT`, `..._LOGS_ENDPOINT` and
+  their `_HEADERS`), because a platform may take metrics and logs but not traces.
+- The service's own keys are only `telemetry.capture_content`, `telemetry.metrics` and
+  `telemetry.logs` (14.4). None enters the config hash (14.6).
 - **Backend.** Any OTLP receiver: an OpenTelemetry Collector forwarding to Grafana Tempo,
   Loki and Prometheus (Mimir), Jaeger, or a self-hosted Langfuse or Phoenix, which read
-  the GenAI conventions. CERN runs Grafana; whether this service may send to it, and
-  through which collector, is to be checked (`docs/cern-infrastructure.md`).
+  the GenAI conventions. At CERN, MONIT takes OTLP metrics and logs into Mimir and
+  OpenSearch behind Grafana, but has no traces backend (`docs/cern-infrastructure.md`).
 
 ### 15.7 Metrics
 
@@ -2668,7 +2674,8 @@ agent's tool-call span.
   spans (decided 2026-11-29).
 - Ids and numbers only by default; content capture is opt-in per deployment (decided
   2026-11-29).
-- The backend is configuration; CERN's Grafana is a candidate, not yet confirmed.
+- The backend is configuration. For CERN, metrics and logs go to MONIT; traces need a
+  separate receiver, not chosen yet.
 
 ## Appendix A. Scientific profile and the DELPHI mapping
 

@@ -307,8 +307,10 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
 - **References.** Ask the delphi-knowledge-base repository to extract reference lists
   (from INSPIRE or the bibliography sections) and resolve them to identifiers, posted
   as payload links for pg-retrieve-wiki (`docs/spec-knowledge.md` section 5, appendix A.3).
-- **Telemetry backend.** CERN runs Grafana; check whether the service may send OTLP to
-  it and through which collector (spec 15.6). Until then traces go nowhere, which is fine.
+- **Telemetry backend.** MONIT takes OTLP metrics and logs (Mimir, OpenSearch, Grafana)
+  but no traces (`docs/cern-infrastructure.md`). Request a MONIT tenant by SNOW ticket;
+  choose a traces receiver (own Tempo or Jaeger, or Langfuse) or leave traces off. Read
+  the MONIT FAQ for rules on personal data.
 - **Results and the wiki.** Ask the delphi-knowledge-base repository for a stable
   `variant` on card measurements that share quantity and energy (2,018 of 15,112), and
   to convert wiki pages from copied values to embeds (`![[...]]{.quotes ...}`), checked

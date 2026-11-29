@@ -148,6 +148,34 @@ cross-encoder reranker if LLM reranking proves too slow.
   a custom runtime from an image in the CERN GitLab registry would be needed.
 - Reachability from OpenShift PaaS is not documented. Confirm before planning on it.
 
+## MONIT: telemetry (docs read 2026-11-29)
+
+From https://monit.docs.cern.ch/ (pages dated 2026-07-31 and 2026-11-13). Read, not yet
+tested from this service.
+
+- **OTLP for metrics and logs, no traces.** Endpoint `monit-otlp.cern.ch`, port 4319 for
+  HTTP and 4316 for gRPC, paths `/v1/metrics` and `/v1/logs`, HTTP Basic auth with the
+  tenant name and password. OTLP is "the main integration point going forward"
+  (metrics/otlp); the JSON and ActiveMQ inputs are legacy.
+- **No tracing backend.** No traces endpoint and no Tempo or Jaeger offering in the docs.
+  Traces need another receiver (our own Tempo or Jaeger, or a self-hosted Langfuse), or
+  stay off.
+- **Where data lands.** Metrics go to Mimir, which Grafana reads as a Prometheus data
+  source (`https://monit-prom-lts.cern.ch/prometheus/`). Logs go to the
+  `monit-timberprivate` OpenSearch cluster, in indices `monit-logs-ss4o_<tenant>*`,
+  which Grafana reads with the `<tenant>_ro` user.
+- **Retention.** OTLP logs 30 days. Metrics 40 days, or 5 years on request.
+- **Onboarding.** A tenant is the first step: a SNOW ticket at https://cern.ch/monit-support
+  with the tenant name, Teigi service name, responsible e-group, expected volume and rate,
+  and access method. Credentials come through `tbag`; for Kubernetes or custom
+  applications MONIT can create the Teigi service and share them with the e-group.
+- **Not answered by the pages read:** quotas or cost, rules on personal data in logs,
+  anything specific to OpenShift. The FAQ and the Kubernetes pages were not read yet.
+- **Consequence for pg-retrieve** (spec 15.6): metrics and logs to MONIT through the
+  per-signal OTLP variables, with Basic auth in `OTEL_EXPORTER_OTLP_HEADERS`; traces to a
+  separate receiver or nowhere. Content capture (15.5) stays off towards MONIT: it is a
+  shared service whose personal-data rules are not documented.
+
 ## Support
 
 - DBOD: SNOW ticket to the DBOD service.
