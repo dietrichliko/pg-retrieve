@@ -495,6 +495,10 @@ outline and line numbering. Chunks, vectors, the HNSW index and the lexical inde
 to an index. A document appears in every index of its collection once that index has
 been filled for it.
 
+Everything that changes the stored or embedded text of a chunk, including any context
+added to it (12.8), is part of the chunker and its version; nothing outside these fields
+may change it (8.7).
+
 Query expansion and reranking are not part of an index. They change nothing that is
 stored and remain per-request switches.
 
@@ -1047,7 +1051,6 @@ For in-process packages.
 | `validate(batch)` | before a batch is stored; may reject it with a list of problems | payload elements and links |
 | `outline_fields(doc, reader)` | when `outline` is built | elements and link counts |
 | `render(doc, text, reader, options)` | when `get_document` or a resource returns text | embeds; must keep line numbers |
-| `chunk_context(doc)` | when chunks are built | plain metadata such as page title or parent topic, stored with the chunk |
 | `expand_hits(hits, reader)` | after fusion, before rerank, only when a request asks for it | graph expansion along links |
 | `routes()`, `mcp_tools()`, `instructions()` | at startup | its HTTP routes, MCP tools and server instructions |
 | `profile_changed(collection)` | after a profile change, in the background | re-validation and re-resolution |
@@ -1231,8 +1234,14 @@ current.
 - The core's write API is single-document put and delete with a version check; MCP write
   tools are pg-retrieve-wiki's. pg-retrieve-wiki does not use this API (8.9); it
   serves the plain-search user of review S1 and other clients.
-- Graph expansion and chunk context are hook points in the search pipeline, so that
-  pg-retrieve-wiki can improve retrieval without the core knowing about links.
+- Graph expansion is a hook point in the search pipeline, so that pg-retrieve-wiki can
+  improve retrieval without the core knowing about links.
+- There is no `chunk_context` hook (decided 2026-11-29, resolving 8.8 item 5). Whatever
+  changes the text that is embedded or indexed belongs to the chunker, so its version is
+  in `chunker_version` and a change means a new index (3.2). Context that only travels
+  with a hit is document metadata, returned with `fields` (11.3). Keeping hook output out
+  of indexed text means a package upgrade or a renamed parent topic never makes an index
+  stale behind its fingerprint.
 
 ### 8.8 Open points in the contract
 
@@ -1251,10 +1260,8 @@ Found in the review of 2026-11-27. Each needs a decision and a place in the spec
 4. **Change feed.** A package running as a separate client has no `after_store` hook.
    It needs a way to learn that documents changed or were deleted: a poll on
    `updated_at` and `version`, or a webhook.
-5. **`chunk_context` and the index fingerprint.** If a hook adds page titles to chunks,
-   does the text change the embeddings? Then the hook's output is part of the index
-   definition (3.2) and its version part of the fingerprint, or the context is
-   metadata only and never embedded. Decide which; the second is simpler.
+5. ~~**`chunk_context` and the index fingerprint.**~~ **Decided 2026-11-29:** the hook is
+   dropped; embedded context is a chunker option, other context is metadata (8.7).
 6. **`expand_hits` and evaluation.** It needs a per-request switch and its own score
    component, like the other stages, so the evaluation can compare with and without it.
 7. **Page provenance** for citations stays open until page markers or the Docling JSON
@@ -1273,7 +1280,8 @@ Found in the review of 2026-11-27. Each needs a decision and a place in the spec
 The scenario walk-through behind items 8 to 13 is in `docs/design-review-2026-11-27.md`.
 
 Resolved on 2026-11-28 by sections 9 to 11 and 13: items 1 (10.2), 2 and 3 (11.5), 4
-(10.6), 6 (13.7), 8 (11.3), 9 (11.4) and 10 (10.5). Still open: 5, 7, 12 and 13.
+(10.6), 6 (13.7), 8 (11.3), 9 (11.4) and 10 (10.5); on 2026-11-29 item 5 (8.7).
+Still open: 7, 12 and 13.
 
 ### 8.9 The wiki write path (decided 2026-11-28)
 
