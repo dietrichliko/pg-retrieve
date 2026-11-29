@@ -2318,7 +2318,8 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
   fingerprint; the queries that ran per leg, expanded ones included, so the evaluation
   sees what was searched; the status of expansion, hit expansion and rerank (`off`,
   `ok`, `partial`, `failed`); whether a vector list was cut short (13.5); the time each
-  stage took; and the time of the lexical statistics used by `bm25` (6.5).
+  stage took; the time of the lexical statistics used by `bm25` (6.5); and the
+  `trace_id` (15.2).
 
 ### 13.10 Limits and caches
 
@@ -2545,6 +2546,11 @@ mcp:
   path: /mcp
   max_chars: 12000
 
+telemetry:                            # section 15; the exporter uses the OTEL_* variables
+  capture_content: false              # query and prompt text in spans and logs (15.5)
+  metrics: true
+  logs: false                         # also export logs over OTLP (15.4)
+
 extensions:
   enabled: []                         # entry point names of in-process packages (8)
 ```
@@ -2620,6 +2626,120 @@ replaced by these when the configuration is implemented.
 3. **Several instances.** Configuration is per instance. Whether two instances sharing a
    database must have the same `models` and `index` sections, and how that is checked,
    is open until a deployment runs more than one.
+
+## 15. Observability
+
+### 15.1 Purpose and principles
+
+Decided 2026-11-29. Traces, logs and metrics must make one request explainable end to
+end: from the agent's tool call (`pg-retrieve-agent`) through the core's search stages to
+the model endpoint, and back.
+
+- **OpenTelemetry.** Traces and metrics use the OpenTelemetry API and SDK, exported with
+  OTLP over HTTP; spans of model calls follow the OpenTelemetry GenAI semantic
+  conventions (`gen_ai.*`). The backend is deployment configuration (15.6).
+- **Off without a collector.** With no OTLP endpoint configured, nothing is exported and
+  the cost is negligible; logs still go to standard output.
+- **Ids and numbers only, by default.** Telemetry carries identifiers, counts, sizes,
+  timings and states, never content. Content is query text, expanded queries, HyDE
+  passages, chunk and document text, prompts and completions. Sending it to a telemetry
+  backend would be a second outbound destination for corpus content (CLAUDE.md
+  "Licensing"), and queries are personal data. Capturing it is opt-in (15.5).
+- **Same rules in every signal.** Spans, span events, logs and metric labels follow the
+  same content rule. The audit table (1.8) is separate and unchanged.
+
+### 15.2 Trace context
+
+- The service accepts W3C trace context (`traceparent`, `tracestate`) on every HTTP and
+  MCP-over-HTTP request and continues that trace; without one it starts a new trace. The
+  stdio MCP client (4.2) forwards its context in the same headers.
+- Outgoing calls to the model endpoint carry `traceparent`, so a model server that
+  traces sees the same trace.
+- Every response carries the trace id in the header `X-Trace-Id`, and the search
+  response carries `trace_id` in the body (13.9), so the evaluation can record it for
+  every result it scores.
+
+### 15.3 Spans
+
+| Span | Where | Attributes beyond the HTTP ones |
+|---|---|---|
+| HTTP server span | every request | route, status, principal id (the numeric `principals.id`, never name or email), token label |
+| `search` | 13 | collections, index names and fingerprints, mode, stage switches, `limit`, number of lex and vec queries and their lengths, hit count, config hash |
+| `search.expand`, `search.lex`, `search.vec`, `search.fuse`, `search.expand_hits`, `search.rerank` | 13.3 to 13.8 | candidates in and out, cache hit, stage status (`ok`, `partial`, `failed`, `skipped`), whether a vector list was cut short |
+| `embeddings <model>`, `chat <model>` | model backends | GenAI attributes: `gen_ai.operation.name`, `gen_ai.request.model`, `gen_ai.usage.input_tokens`, `gen_ai.usage.output_tokens`, batch size, retries, error type |
+| `document.put`, `document.delete`, `chunks.batch`, `embed.job` | 10 | collection, `doc_id`, version, chunk count, characters, index states before and after |
+| `migrate` | 9.4 | versions applied |
+
+- Hits are recorded as ids on the `search` span: the final `chunk_id`s in rank order,
+  capped at `limit`, so a trace shows what an answer was built from without the text.
+- Database statements are not instrumented one by one; each stage span covers its own
+  queries.
+- Sampling is parent-based, so the agent's sampling decision holds for the whole chain;
+  without a parent everything is sampled (the traffic is small).
+
+### 15.4 Logs
+
+- One JSON object per line on standard output (`server.log_format: json`), or text for
+  local development. With `telemetry.logs` on and an OTLP logs endpoint configured, the
+  same records are also exported through OTLP, for platforms that collect logs that way
+  rather than from standard output. Fields: time, level, logger, message, `trace_id`, `span_id`,
+  principal id, route, status and duration where they apply.
+- One access line per request. Model-call failures, degraded stages, migrations, index
+  state changes and start-up checks (14.3, 14.7) are logged with the same ids as their
+  spans.
+- The content rule of 15.1 applies: a failing query is logged by its trace id and
+  sizes, not its text, unless capture is on.
+
+### 15.5 Content capture
+
+`telemetry.capture_content` (default `false`). When `true`, spans and logs also carry the
+query, the lex and vec queries that ran, expansion output, and prompts and completions
+of model calls (GenAI events); never document or chunk text beyond what a prompt to the
+model contains. It is meant for debugging on a deployment whose collector is on the
+same premises as the model endpoint, with a short retention. The deployment is
+responsible for that; `/info` reports the setting so an evaluation knows it.
+
+### 15.6 Configuration
+
+- The exporter is configured by the standard OpenTelemetry variables, which the SDK
+  reads itself, as the database connection honours the libpq variables (14.2):
+  `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_EXPORTER_OTLP_HEADERS` (credentials, a secret),
+  `OTEL_SERVICE_NAME` (default `pg-retrieve`), `OTEL_RESOURCE_ATTRIBUTES` (deployment
+  name, environment) and `OTEL_TRACES_SAMPLER`. No exporter endpoint means no export.
+- Each signal can go to its own receiver with the per-signal variables
+  (`OTEL_EXPORTER_OTLP_TRACES_ENDPOINT`, `..._METRICS_ENDPOINT`, `..._LOGS_ENDPOINT` and
+  their `_HEADERS`), because a platform may take metrics and logs but not traces.
+- The service's own keys are only `telemetry.capture_content`, `telemetry.metrics` and
+  `telemetry.logs` (14.4). None enters the config hash (14.6).
+- **Backend.** Any OTLP receiver: an OpenTelemetry Collector forwarding to Grafana Tempo,
+  Loki and Prometheus (Mimir), Jaeger, or a self-hosted Langfuse or Phoenix, which read
+  the GenAI conventions. At CERN, MONIT takes OTLP metrics and logs into Mimir and
+  OpenSearch behind Grafana, but has no traces backend (`docs/cern-infrastructure.md`).
+
+### 15.7 Metrics
+
+With `telemetry.metrics` on (default on; exported only when an endpoint is configured):
+request count and duration per route and status; duration per search stage; model call
+duration, tokens and errors per model; embedding jobs queued and running; documents per
+index state (10.3); pool connections in use. Labels are routes, stages, models,
+collections and states, never principals or content.
+
+### 15.8 The agent loop
+
+The agent loop belongs to `pg-retrieve-agent` (8.6), which traces a turn as one trace with
+spans for each model call, tool call and context change, under the same content rule.
+Its design is in `docs/amaldi-agent-design-notes.md` until that repository exists. The
+core's part is to continue the agent's trace (15.2), so a core search appears inside the
+agent's tool-call span.
+
+### 15.9 Decisions taken
+
+- OpenTelemetry for traces and metrics, OTLP over HTTP, GenAI conventions for model
+  spans (decided 2026-11-29).
+- Ids and numbers only by default; content capture is opt-in per deployment (decided
+  2026-11-29).
+- The backend is configuration. For CERN, metrics and logs go to MONIT; traces need a
+  separate receiver, not chosen yet.
 
 ## Appendix A. Scientific profile and the DELPHI mapping
 

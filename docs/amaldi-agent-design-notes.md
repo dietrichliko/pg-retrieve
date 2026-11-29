@@ -25,6 +25,7 @@ section 8.6). Section 1 says which requirement lands where.
 | `rights: cc-by / cc0 / publisher / unknown` in the sidecar | `pg-retrieve-delphi` profile | a metadata field declared in the DELPHI profile (spec 7), returned with hits and usable as a filter. The core does not interpret it |
 | Output guard (n-gram overlap, truncate verbatim runs over about 20 to 25 words) | AMALDI agent loop | **out of scope for the core**, which already excludes licensing enforcement (CLAUDE.md). Needs the licence field on every hit and the chunk text, both of which the core returns |
 | Public Quartz site from GitLab Pages CI | AMALDI repository | outside pg-retrieve |
+| Tracing of the agent loop: model calls, tool calls, context changes, guard decisions | `pg-retrieve-agent` | section 4 below; the core continues the trace (spec 15.2) |
 | Evaluation (multi-hop DELPHI questions, full context against lag-by-one clearing and pointer re-fetch) | the evaluation repository | not here (CLAUDE.md "Evaluation lives in a separate repo"). The per-request stage switches and `/info` already serve it |
 
 ## 2. Brief as received
@@ -171,3 +172,37 @@ section 8.6). Section 1 says which requirement lands where.
    separate repository next to `pg-retrieve-delphi`. Not decided.
 3. Whether the agent's `pin` and stub facts need a stable fact id from the core or from
    pg-retrieve-wiki elements (`result` with a key); not needed for a first version.
+
+## 4. Tracing the agent loop (decided 2026-11-29)
+
+The core's rules apply (spec 15): OpenTelemetry with the GenAI conventions, ids and
+numbers by default, content only with capture switched on and only to an on-premises
+collector. The agent and the evaluation are the main users of these traces, because the
+interesting decisions happen in the loop.
+
+**One turn, one trace.** A request to the agent's Responses API is a trace; the
+conversation id (`gen_ai.conversation.id`) links the turns of a conversation, since a
+conversation can last days. The trace id comes back with the response, so the
+evaluation and the chat UI can show or record it.
+
+| Span or event | Attributes (ids and numbers) |
+|---|---|
+| `invoke_agent` (the turn) | conversation id, turn number, principal id, deployment, model, tools offered, loop steps, total tokens, stop reason |
+| `chat <model>` per model call | `gen_ai.*` model and usage, context size in tokens per part (system, history, stubs, pinned, fresh tool results), finish reason |
+| `execute_tool <name>` per tool call | `gen_ai.tool.name`, `gen_ai.tool.call.id`, argument sizes, for `search` the collections, filters (names, not values) and the returned `chunk_id`s, result size, error; the core's spans nest under it |
+| event `context.stubbed` | turn age, chunk ids replaced, facts kept, tokens before and after |
+| event `context.refetched` | chunk ids re-read instead of a new search |
+| event `context.pinned`, `context.unpinned` | chunk ids |
+| event `context.truncated` | which tool result, characters dropped, the limit that applied |
+| event `context.compacted` (if ever used) | turns summarised, tokens before and after |
+| event `guard.redacted` | rule, longest verbatim run in words, characters removed, `chunk_id` and `rights` of the source |
+
+- **Deterministic context rules make good traces.** Because stubbing follows fixed rules
+  (section 2, "Context management"), each event records the rule and its inputs, so a
+  wrong answer can be replayed: what the model saw at each step is reconstructable from
+  the chunk ids, the stubs and the core's stable ids, without storing the text.
+- **Content.** With capture on, `chat` spans carry the messages as GenAI events and
+  `execute_tool` spans the tool arguments and results. Off by default, as in the core.
+- **Evaluation.** The Responses API already returns tool calls and their results as
+  typed output items; the evaluation reads the loop from there and keeps the trace id
+  for looking deeper. Traces are for diagnosis, not the evaluation's data source.

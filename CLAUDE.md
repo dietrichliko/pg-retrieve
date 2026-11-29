@@ -205,6 +205,8 @@ The core comes first: v1 needs it implemented before anything else can be tested
 - Python ≥ 3.12 with `uv`, FastAPI (served by Uvicorn), psycopg 3 (async, with
   `psycopg_pool`), the pgvector Python adapter, the official `mcp` SDK (its built-in
   FastMCP API, not the separate FastMCP 2 package) and Pydantic for schemas.
+- OpenTelemetry (API, SDK, OTLP over HTTP) for traces and metrics, with the GenAI
+  conventions; ids and numbers only unless content capture is switched on (spec 15).
 - Configuration with Pydantic models and PyYAML (`docs/spec.md` section 14; pydantic-settings
   was tried and dropped, 14.9).
 - The `local` model backend as an optional extra (candidate: `llama-cpp-python`, as
@@ -267,7 +269,7 @@ The core comes first: v1 needs it implemented before anything else can be tested
   equations in the chunker), 6 (lexical backends, including BM25 in SQL), 7 (metadata,
   profiles and aliases; appendix A is the scientific profile) and 8 (extensions and
   hook points), 9 (documents and chunks), 10 (ingest), 11 (HTTP API), 12
-  (chunker), 13 (search pipeline) and 14 (configuration) are written; 9.4 covers the
+  (chunker), 13 (search pipeline), 14 (configuration) and 15 (observability) are written; 9.4 covers the
   schema and migrations.
 - `docs/spec-knowledge.md` — draft spec of the wiki layer (agent writes, elements, typed
   links, embeds, per-reader link status, DELPHI mapping). Moved out of scope on
@@ -323,6 +325,10 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
 - **References** (v2). Ask the delphi-knowledge-base repository to extract reference lists
   (from INSPIRE or the bibliography sections) and resolve them to identifiers, posted
   as payload links for pg-retrieve-wiki (`docs/spec-knowledge.md` section 5, appendix A.3).
+- **Telemetry backend.** MONIT takes OTLP metrics and logs (Mimir, OpenSearch, Grafana)
+  but no traces (`docs/cern-infrastructure.md`). Request a MONIT tenant by SNOW ticket;
+  choose a traces receiver (own Tempo or Jaeger, or Langfuse) or leave traces off. Read
+  the MONIT FAQ for rules on personal data.
 - **Results and the wiki** (v2). Ask the delphi-knowledge-base repository for a stable
   `variant` on card measurements that share quantity and energy (2,018 of 15,112), and
   to convert wiki pages from copied values to embeds (`![[...]]{.quotes ...}`), checked
