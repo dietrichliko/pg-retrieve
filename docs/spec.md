@@ -1430,6 +1430,42 @@ A document has one current `version`. Each index serves chunks of the version re
 `document_index_state` for that index, so a new version's chunks can be built while the old
 ones still answer (10.3). Searches, `get_chunk` and `outline` read through that state.
 
+### 9.4 Schema and migrations
+
+- **One schema.** All core tables live in `database.schema` (default `pg_retrieve`).
+  Migration files never name it: the runner sets `search_path` to the schema, then
+  `public`, where extensions usually live. Packages migrate only their own schemas (8.2).
+- **Files.** Numbered plain SQL files shipped in the package,
+  `pg_retrieve/migrations/NNNN_<name>.sql`, applied in order, each in its own
+  transaction. They need no superuser rights.
+- **Before the first release** there is no data to keep: `0001_core.sql` is the whole
+  schema and is edited in place, and a database built from an older edit is dropped and
+  recreated (`DROP SCHEMA <schema> CASCADE`, then `migrate`). From the first release on,
+  an applied file is never edited; a change is a new file.
+- **Bookkeeping.** `schema_migrations(version, name, checksum, applied_at)` in the schema.
+  A recorded file whose SHA-256 differs from the shipped one is an error, not a re-run.
+  A database with a version newer than the code knows is refused, so an old image never
+  runs against a newer schema.
+- **Concurrency.** The runner holds a session-level advisory lock derived from the schema
+  name for the whole run, and reads the bookkeeping only after taking it, so several
+  replicas starting at once apply each file once.
+- **Extensions.** `vector` and `btree_gin` are prerequisites. The runner runs
+  `CREATE EXTENSION IF NOT EXISTS` for each before the files; if that is refused for lack
+  of rights, it stops and names the statement a database administrator must run. It
+  never changes extensions that are already installed.
+- **When.** `pg-retrieve migrate` applies pending files and exits; `--check` only reports
+  them. The service at start-up follows `database.migrate`: `auto` (default, for local
+  development) applies them, `check` refuses to start while any is pending. `/ready`
+  fails while the schema is behind the code (14.7).
+- **Not migrations.** The per-index vector tables `chunk_vectors_<index_id>` and their
+  HNSW indexes are created and dropped with the index (9.2), by the service.
+- **Derived filter values.** The profile's declared fields (7.3) are stored per document
+  as `fields jsonb`, with a GIN index, next to the raw `metadata`. Filters read `fields`
+  only; a profile change rewrites `fields`, never `metadata`.
+- **Tests** run against a disposable PostgreSQL 17 with pgvector, named by an explicit
+  `PGR_TEST_DSN` that sets every connection parameter, so the libpq variables of a
+  developer's shell can never point a test at a real database.
+
 ## 10. Ingest
 
 ### 10.1 Purpose
@@ -2422,6 +2458,7 @@ server:
 
 database:
   schema: pg_retrieve                 # the service's own schema (9.2)
+  migrate: auto                       # or check: refuse to start with pending migrations (9.4)
   pool_min: 1
   pool_max: 10
   statement_timeout_ms: 30000         # default for statements outside search
