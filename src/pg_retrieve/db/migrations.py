@@ -58,7 +58,7 @@ def shipped() -> list[Migration]:
 
 def status(conn: psycopg.Connection, schema: str) -> Status:
     """Compare the database with the shipped files without changing anything."""
-    return _compare(_recorded(conn, schema), shipped())
+    return compare(_recorded(conn, schema), shipped())
 
 
 def migrate(conn: psycopg.Connection, schema: str) -> list[Migration]:
@@ -76,7 +76,7 @@ def migrate(conn: psycopg.Connection, schema: str) -> list[Migration]:
         _ensure_extensions(conn)
         conn.execute(sql.SQL("CREATE SCHEMA IF NOT EXISTS {}").format(sql.Identifier(schema)))
         _ensure_bookkeeping(conn, schema)
-        result = _compare(_recorded(conn, schema), shipped())
+        result = compare(_recorded(conn, schema), shipped())
         for mig in result.pending:
             _apply(conn, schema, mig)
         return result.pending
@@ -121,7 +121,7 @@ def _recorded(conn: psycopg.Connection, schema: str) -> dict[int, str]:
     return {int(v): str(c) for v, c in rows}
 
 
-def _compare(recorded: dict[int, str], files: list[Migration]) -> Status:
+def compare(recorded: dict[int, str], files: list[Migration]) -> Status:
     by_version = {mig.version: mig for mig in files}
     newer = sorted(v for v in recorded if v not in by_version)
     if newer:

@@ -1,0 +1,244 @@
+"""The HTTP service: application factory, lifecycle and the service endpoints.
+
+`/health`, `/ready` (14.7) and `/info` (11.6). Collections, documents and search are
+added by later modules. `/info` carries only service-wide parts until authentication
+exists; the parts per readable collection need a principal (11.2).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from typing import Any
+
+import psycopg
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from opentelemetry import context as otel_context
+from opentelemetry import trace
+from opentelemetry.propagate import extract
+from opentelemetry.trace import SpanKind, Status, StatusCode
+from psycopg import sql
+from psycopg_pool import AsyncConnectionPool, PoolTimeout
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+import pg_retrieve
+from pg_retrieve.config import Config
+from pg_retrieve.db import migrations
+from pg_retrieve.telemetry import Telemetry, setup_logging, setup_telemetry
+
+log = logging.getLogger("pg_retrieve.app")
+access_log = logging.getLogger("pg_retrieve.access")
+
+READY_TIMEOUT_S = 2.0
+TRACE_HEADER = b"x-trace-id"
+
+
+@dataclass
+class Service:
+    """What a request needs, built once per process (no local state beyond this)."""
+
+    config: Config
+    telemetry: Telemetry
+    pool: AsyncConnectionPool
+
+
+def create_app(
+    config: Config,
+    *,
+    conninfo: str = "",
+    telemetry: Telemetry | None = None,
+) -> FastAPI:
+    """Build the application. `conninfo` empty means the libpq variables (14.2)."""
+    tel = telemetry or setup_telemetry(config)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        setup_logging(config, tel)
+        await asyncio.to_thread(_prepare_schema, config, conninfo)
+        pool = AsyncConnectionPool(
+            conninfo,
+            min_size=config.database.pool_min,
+            max_size=config.database.pool_max,
+            kwargs={"options": _session_options(config)},
+            open=False,
+        )
+        await pool.open(wait=False)
+        app.state.service = Service(config, tel, pool)
+        log.info("started", extra={"version": pg_retrieve.__version__})
+        try:
+            yield
+        finally:
+            await pool.close()
+            if telemetry is None:
+                tel.shutdown()
+
+    app = FastAPI(
+        title="pg-retrieve",
+        version=pg_retrieve.__version__,
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+    )
+    app.add_middleware(TraceMiddleware, tracer=tel.tracer)
+
+    @app.get("/health")
+    async def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/ready")
+    async def ready(request: Request) -> JSONResponse:
+        svc: Service = request.app.state.service
+        checks = await _ready_checks(svc)
+        ok = all(v == "ok" for v in checks.values())
+        return JSONResponse({"status": "ok" if ok else "unavailable", **checks}, 200 if ok else 503)
+
+    @app.get("/info")
+    async def info(request: Request) -> dict[str, Any]:
+        svc: Service = request.app.state.service
+        return _info(svc.config)
+
+    return app
+
+
+# schema and sessions -------------------------------------------------------------------
+
+
+def _session_options(config: Config) -> str:
+    # The schema name is validated by the configuration (lowercase identifier).
+    schema = config.database.schema_
+    timeout = config.database.statement_timeout_ms
+    return f"-c search_path={schema},public -c statement_timeout={timeout}"
+
+
+def _prepare_schema(config: Config, conninfo: str) -> None:
+    """Apply or check migrations at start-up, as database.migrate says (9.4)."""
+    schema = config.database.schema_
+    with psycopg.connect(conninfo, autocommit=True) as conn:
+        if config.database.migrate == "auto":
+            for m in migrations.migrate(conn, schema):
+                log.info("migration applied", extra={"migration": m.version})
+            return
+        state = migrations.status(conn, schema)
+        if not state.current:
+            pending = [m.version for m in state.pending]
+            raise RuntimeError(
+                f"pending migrations {pending}; run `pg-retrieve migrate` "
+                "(database.migrate is check)"
+            )
+
+
+async def _ready_checks(svc: Service) -> dict[str, str]:
+    schema = svc.config.database.schema_
+    try:
+        async with svc.pool.connection(timeout=READY_TIMEOUT_S) as conn:
+            cur = await conn.execute(
+                sql.SQL("SELECT version, checksum FROM {}.schema_migrations").format(
+                    sql.Identifier(schema)
+                )
+            )
+            recorded = {int(v): str(c) for v, c in await cur.fetchall()}
+    except (PoolTimeout, psycopg.Error) as exc:
+        log.warning("database not ready", extra={"error": type(exc).__name__})
+        return {"database": "unavailable", "migrations": "unknown"}
+    try:
+        current = migrations.compare(recorded, migrations.shipped()).current
+    except migrations.MigrationError:
+        current = False
+    return {"database": "ok", "migrations": "ok" if current else "behind"}
+
+
+def _info(config: Config) -> dict[str, Any]:
+    sections = config.results_sections()
+    emb = config.index.defaults.embedding
+    model = config.models.embedding.get(emb) if emb else None
+    search = config.search
+    return {
+        "service": "pg-retrieve",
+        "version": pg_retrieve.__version__,
+        "config_hash": config.config_hash,
+        "packages": [{"name": name} for name in config.extensions.enabled],
+        "models": {
+            "embedding": None
+            if model is None
+            else {
+                "name": emb,
+                "backend": model.backend,
+                "model": model.model,
+                "fingerprint": model.fingerprint,
+                "dimension": model.dimension,
+            },
+            "expand": search.expand.model if search.expand.enabled else None,
+            "rerank": search.rerank.model if search.rerank.enabled else None,
+        },
+        "lexical_backend": config.index.defaults.lexical_backend,
+        "telemetry": {"capture_content": config.telemetry.capture_content},
+        "config": sections,
+    }
+
+
+# trace context and access log (15.2, 15.4) ---------------------------------------------
+
+
+class TraceMiddleware:
+    """Continue or start a trace per request, return its id, and log one access line.
+
+    Records the route template, method, status and duration; no bodies and no query
+    strings, which may hold content (15.1).
+    """
+
+    def __init__(self, app: ASGIApp, tracer: trace.Tracer) -> None:
+        self.app = app
+        self.tracer = tracer
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = {k.decode("latin-1"): v.decode("latin-1") for k, v in scope["headers"]}
+        parent = extract(headers)
+        method = scope["method"]
+        start = time.perf_counter()
+        status = 500
+        token = otel_context.attach(parent)
+        try:
+            with self.tracer.start_as_current_span(
+                f"{method}",
+                kind=SpanKind.SERVER,
+                attributes={"http.request.method": method},
+            ) as span:
+                trace_id = format(span.get_span_context().trace_id, "032x").encode()
+
+                async def send_with_id(message: Message) -> None:
+                    nonlocal status
+                    if message["type"] == "http.response.start":
+                        status = message["status"]
+                        message.setdefault("headers", [])
+                        message["headers"] = [*message["headers"], (TRACE_HEADER, trace_id)]
+                    await send(message)
+
+                try:
+                    await self.app(scope, receive, send_with_id)
+                finally:
+                    route = scope.get("route")
+                    template = getattr(route, "path", None) or "unmatched"
+                    span.update_name(f"{method} {template}")
+                    span.set_attribute("http.route", template)
+                    span.set_attribute("http.response.status_code", status)
+                    if status >= 500:
+                        span.set_status(Status(StatusCode.ERROR))
+                    access_log.info(
+                        "request",
+                        extra={
+                            "method": method,
+                            "route": template,
+                            "status": status,
+                            "duration_ms": round((time.perf_counter() - start) * 1000, 1),
+                        },
+                    )
+        finally:
+            otel_context.detach(token)
