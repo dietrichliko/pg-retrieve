@@ -49,7 +49,9 @@ package, so that anyone can deploy just the hybrid search:
 ## Phases (decided 2026-11-29)
 
 - **v1: retrieval without taxonomy.** The core, `pg-retrieve-web`, `pg-retrieve-agent`
-  and `pg-retrieve-chat` (the clean split, built from the start), and two deployments:
+  and `pg-retrieve-chat` (the clean split, built from the start).
+  The split also serves the evaluation: it measures answers through the agent's API,
+  never through the UI, as it measures retrieval through the core's API. Deployments:
   - MBI: a pure RAG chatbot over the institute's papers and web sources, first deployed
     at CERN for the gateway and local models. Plain metadata and filters only.
   - DELPHI: the documents plus the existing static wiki of delphi-knowledge-base,
