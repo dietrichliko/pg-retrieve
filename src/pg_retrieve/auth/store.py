@@ -112,6 +112,13 @@ class Collection:
     name: str
     description: str
     created_at: datetime
+    profile: str | None = None  # name@version
+
+
+COLLECTION_SELECT = (
+    "SELECT c.id, c.name, c.description, c.created_at, p.name || '@' || p.version"
+    " FROM collections c LEFT JOIN profiles p ON p.id = c.profile_id"
+)
 
 
 async def grants_of(conn: AsyncConnection[Any], caller: Caller) -> list[Grant]:
@@ -130,9 +137,7 @@ async def visible_collections(
 ) -> dict[str, tuple[Collection, Role]]:
     """Every collection the caller can read, with the caller's role on it."""
     grants = await grants_of(conn, caller)
-    cur = await conn.execute(
-        "SELECT id, name, description, created_at FROM collections ORDER BY name"
-    )
+    cur = await conn.execute(COLLECTION_SELECT + " ORDER BY c.name")
     out: dict[str, tuple[Collection, Role]] = {}
     for row in await cur.fetchall():
         coll = Collection(*row)

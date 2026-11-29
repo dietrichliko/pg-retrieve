@@ -2,15 +2,11 @@ from __future__ import annotations
 
 from typing import Any
 
-import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from helpers import Cli, h, make_collection, token_for
-from psycopg import sql
-from psycopg.types.json import Jsonb
 
 from pg_retrieve.client import content_hash, payload_hash
-from pg_retrieve.profiles import BUILTIN
 
 pytestmark = pytest.mark.db
 
@@ -121,17 +117,9 @@ def test_pages(client: TestClient, writer: str) -> None:
     assert (doc["pages"], doc["n_pages"]) == (pages, 2)
 
 
-def test_aliases_and_conflicts(
-    client: TestClient, writer: str, conn: psycopg.Connection, schema: str
-) -> None:
-    conn.execute(sql.SQL("SET search_path TO {}").format(sql.Identifier(schema)))
-    pid = conn.execute(
-        "INSERT INTO profiles (name, version, hash, body) VALUES ('scientific', 1, 'h', %s)"
-        " RETURNING id",
-        (Jsonb(BUILTIN["scientific"]),),
-    ).fetchone()
-    assert pid is not None
-    conn.execute("UPDATE collections SET profile_id = %s WHERE name = %s", (pid[0], COLL))
+def test_aliases_and_conflicts(client: TestClient, writer: str, root: str) -> None:
+    r = client.patch(f"/collections/{COLL}", json={"profile": "scientific@latest"}, headers=h(root))
+    assert r.json()["profile"] == "scientific@1"
 
     text = "---\ndoi: https://doi.org/10.1/ABC\nyear: 1996\n---\n# A\n"
     assert put(client, writer, "a", text=text, aliases=["inspire:42"]).status_code == 200

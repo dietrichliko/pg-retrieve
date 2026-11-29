@@ -133,15 +133,17 @@ async def put(
         req.origin,
         principal_id,
         principal_id,
+        list(req.aliases or []),
     )
     cur = await conn.execute(
         "INSERT INTO documents (collection_id, doc_id, title, text, frontmatter, metadata,"
         " fields, version, metadata_hash, source, pages, n_lines, n_chars, n_pages, origin,"
-        " created_by, updated_by)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        " created_by, updated_by, given_aliases)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
         " ON CONFLICT (collection_id, doc_id) DO UPDATE SET"
         " title = EXCLUDED.title, text = EXCLUDED.text, frontmatter = EXCLUDED.frontmatter,"
         " metadata = EXCLUDED.metadata, fields = EXCLUDED.fields, version = EXCLUDED.version,"
+        " given_aliases = EXCLUDED.given_aliases,"
         " metadata_hash = EXCLUDED.metadata_hash, source = EXCLUDED.source,"
         " pages = EXCLUDED.pages, n_lines = EXCLUDED.n_lines, n_chars = EXCLUDED.n_chars,"
         " n_pages = EXCLUDED.n_pages, origin = EXCLUDED.origin,"
@@ -360,3 +362,53 @@ async def changes(
     for r in rows:
         r["collection"] = collection_ids[r.pop("collection_id")]
     return rows, (rows[-1]["seq"] if rows else after)
+
+
+# profile changes (7.2) ---------------------------------------------------------------------
+
+
+async def rederive(
+    conn: AsyncConnection[Any], collection_id: int, profile: dict[str, Any]
+) -> list[str]:
+    """Recompute fields and profile aliases of every document under a new profile.
+
+    Returns the problems; when there are none, the new values are written. Aliases given
+    in a payload are kept (re-normalised by the new profile's schemes).
+    """
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT d.id, d.doc_id, d.metadata, d.given_aliases FROM documents d"
+            " WHERE d.collection_id = %s ORDER BY d.doc_id",
+            (collection_id,),
+        )
+        docs = list(await cur.fetchall())
+    problems: list[str] = []
+    new: dict[int, tuple[dict[str, Any], set[tuple[str, str]]]] = {}
+    holders: dict[tuple[str, str], str] = {}
+    for doc in docs:
+        given = list(doc["given_aliases"])
+        derived = profiles.derive(profile, doc["metadata"])
+        extra = profiles.payload_aliases(profile, given)
+        problems += [f"{doc['doc_id']}: {p}" for p in derived.problems + extra.problems]
+        aliases = derived.aliases | extra.aliases
+        for alias in aliases:
+            other = holders.setdefault(alias, doc["doc_id"])
+            if other != doc["doc_id"]:
+                problems.append(
+                    f"alias {alias[0]}:{alias[1]} would be held by {other} and {doc['doc_id']}"
+                )
+        new[doc["id"]] = (derived.fields, aliases)
+    if problems:
+        return problems
+    for document_id, (fields, aliases) in new.items():
+        await conn.execute(
+            "UPDATE documents SET fields = %s WHERE id = %s", (Jsonb(fields), document_id)
+        )
+        await conn.execute("DELETE FROM document_aliases WHERE document_id = %s", (document_id,))
+        async with conn.cursor() as c:
+            await c.executemany(
+                "INSERT INTO document_aliases (document_id, collection_id, scheme, value)"
+                " VALUES (%s, %s, %s, %s)",
+                [(document_id, collection_id, s, v) for s, v in sorted(aliases)],
+            )
+    return []
