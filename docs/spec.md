@@ -1790,7 +1790,10 @@ owns the text of a document, and metadata comes from the same job or through it.
 | UI | `GET /ui/me` (1.7) | any |
 
 Documents are addressed by `doc_id` or alias (`scheme:value`) wherever 7.4 says so; a
-`doc_id` that is also a valid alias form is read as an id first.
+`doc_id` that is also a valid alias form is read as an id first. Alias values may contain
+`/` (DOIs), so the reading endpoints take the rest of the path as the reference
+(`/collections/delphi/notes/documents/doi:10.1016/0370-2693(96)00001-x`); this stays
+unambiguous because `documents` is a reserved segment (1.7).
 
 ### 11.3 Search
 

@@ -1,0 +1,362 @@
+"""Writing, deleting, listing and synchronising documents (docs/spec.md 9, 10)."""
+
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass, field
+from typing import Any
+
+from psycopg import AsyncConnection, errors
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
+
+from pg_retrieve import profiles
+from pg_retrieve.auth import store as auth_store
+from pg_retrieve.client.hashing import content_hash, normalise_text, payload_hash
+from pg_retrieve.documents.parse import count_lines, split_frontmatter, title_of
+
+
+class DocumentError(Exception):
+    """A write the rules reject; `status` is the HTTP status to answer with."""
+
+    def __init__(self, status: int, error: str, message: str, **detail: Any) -> None:
+        super().__init__(message)
+        self.status = status
+        self.error = error
+        self.message = message
+        self.detail = detail
+
+
+@dataclass
+class PutRequest:
+    text: str
+    metadata: dict[str, Any] | None = None
+    aliases: list[str] | None = None
+    pages: list[dict[str, int]] | None = None
+    source: dict[str, Any] | None = None
+    if_version: str | None = None
+    origin: str = "api"
+
+
+@dataclass
+class PutResult:
+    doc_id: str
+    version: str
+    metadata_hash: str
+    changed: bool
+    created: bool
+    warnings: list[str] = field(default_factory=list)
+
+
+async def collection_profile(conn: AsyncConnection[Any], collection_id: int) -> dict[str, Any]:
+    """The collection's profile, or the built-in `generic` (10.2)."""
+    cur = await conn.execute(
+        "SELECT p.body FROM collections c JOIN profiles p ON p.id = c.profile_id WHERE c.id = %s",
+        (collection_id,),
+    )
+    row = await cur.fetchone()
+    return dict(row[0]) if row else profiles.BUILTIN["generic"]
+
+
+def _check_pages(pages: list[dict[str, int]], length: int) -> list[str]:
+    problems: list[str] = []
+    last = -1
+    for i, entry in enumerate(pages):
+        page, start = entry.get("page"), entry.get("start")
+        if not isinstance(page, int) or page < 1:
+            problems.append(f"pages[{i}]: page must be an integer from 1")
+        if not isinstance(start, int) or not 0 <= start <= length:
+            problems.append(f"pages[{i}]: start must be an offset within the text")
+        elif start <= last:
+            problems.append(f"pages[{i}]: start offsets must ascend")
+        else:
+            last = start
+    return problems
+
+
+async def put(
+    conn: AsyncConnection[Any],
+    collection_id: int,
+    doc_id: str,
+    req: PutRequest,
+    principal_id: int,
+    max_chars: int,
+) -> PutResult:
+    text = normalise_text(req.text)
+    if len(text) > max_chars:
+        raise DocumentError(413, "too_large", f"the text exceeds {max_chars} characters")
+    version = content_hash(text)
+    metadata_hash = payload_hash(req.metadata, req.aliases, req.pages, req.source)
+
+    cur = await conn.execute(
+        "SELECT id, version, metadata_hash FROM documents"
+        " WHERE collection_id = %s AND doc_id = %s FOR UPDATE",
+        (collection_id, doc_id),
+    )
+    existing = await cur.fetchone()
+    current = existing[1] if existing else None
+    if req.if_version is not None and req.if_version != current:
+        raise DocumentError(409, "version_mismatch", "the document has changed", version=current)
+    if existing and existing[1] == version and existing[2] == metadata_hash:
+        return PutResult(doc_id, version, metadata_hash, changed=False, created=False)
+
+    parsed = split_frontmatter(text)
+    metadata = {**parsed.frontmatter, **(req.metadata or {})}
+    profile = await collection_profile(conn, collection_id)
+    derived = profiles.derive(profile, metadata)
+    given = profiles.payload_aliases(profile, req.aliases or [])
+    problems = derived.problems + given.problems
+    if req.pages is not None:
+        problems += _check_pages(req.pages, len(text))
+    aliases = sorted(derived.aliases | given.aliases)
+    problems += await _alias_conflicts(
+        conn, collection_id, existing[0] if existing else None, aliases
+    )
+    if problems:
+        raise DocumentError(422, "invalid_document", "the document was rejected", problems=problems)
+
+    row = (
+        collection_id,
+        doc_id,
+        title_of(metadata, text, parsed.body_start, doc_id),
+        text,
+        Jsonb(parsed.frontmatter),
+        Jsonb(metadata),
+        Jsonb(derived.fields),
+        version,
+        metadata_hash,
+        Jsonb(req.source) if req.source is not None else None,
+        Jsonb(req.pages) if req.pages is not None else None,
+        count_lines(text),
+        len(text),
+        (max(p["page"] for p in req.pages) if req.pages else None),
+        req.origin,
+        principal_id,
+        principal_id,
+    )
+    cur = await conn.execute(
+        "INSERT INTO documents (collection_id, doc_id, title, text, frontmatter, metadata,"
+        " fields, version, metadata_hash, source, pages, n_lines, n_chars, n_pages, origin,"
+        " created_by, updated_by)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        " ON CONFLICT (collection_id, doc_id) DO UPDATE SET"
+        " title = EXCLUDED.title, text = EXCLUDED.text, frontmatter = EXCLUDED.frontmatter,"
+        " metadata = EXCLUDED.metadata, fields = EXCLUDED.fields, version = EXCLUDED.version,"
+        " metadata_hash = EXCLUDED.metadata_hash, source = EXCLUDED.source,"
+        " pages = EXCLUDED.pages, n_lines = EXCLUDED.n_lines, n_chars = EXCLUDED.n_chars,"
+        " n_pages = EXCLUDED.n_pages, origin = EXCLUDED.origin,"
+        " updated_by = EXCLUDED.updated_by, updated_at = now()"
+        " RETURNING id",
+        row,
+    )
+    stored = await cur.fetchone()
+    assert stored is not None
+    document_id = int(stored[0])
+    await conn.execute("DELETE FROM document_aliases WHERE document_id = %s", (document_id,))
+    try:
+        async with conn.cursor() as c:
+            await c.executemany(
+                "INSERT INTO document_aliases (document_id, collection_id, scheme, value)"
+                " VALUES (%s, %s, %s, %s)",
+                [(document_id, collection_id, s, v) for s, v in aliases],
+            )
+    except errors.UniqueViolation as exc:  # a concurrent write took the alias
+        raise DocumentError(
+            422, "invalid_document", "alias conflict", problems=["an alias is taken"]
+        ) from exc
+    await _change(conn, collection_id, doc_id, version, "put")
+    await auth_store.audit(
+        conn, principal_id, "document.put", "ok", object_id=doc_id, detail={"version": version}
+    )
+    return PutResult(
+        doc_id,
+        version,
+        metadata_hash,
+        changed=True,
+        created=existing is None,
+        warnings=parsed.warnings,
+    )
+
+
+async def _alias_conflicts(
+    conn: AsyncConnection[Any],
+    collection_id: int,
+    document_id: int | None,
+    aliases: list[tuple[str, str]],
+) -> list[str]:
+    if not aliases:
+        return []
+    cur = await conn.execute(
+        "SELECT a.scheme, a.value, d.doc_id FROM document_aliases a"
+        " JOIN documents d ON d.id = a.document_id"
+        " JOIN unnest(%s::text[], %s::text[]) AS x(scheme, value)"
+        "   ON x.scheme = a.scheme AND x.value = a.value"
+        " WHERE a.collection_id = %s AND a.document_id IS DISTINCT FROM %s",
+        ([s for s, _ in aliases], [v for _, v in aliases], collection_id, document_id),
+    )
+    return [f"alias {s}:{v} is held by {d}" for s, v, d in await cur.fetchall()]
+
+
+async def _change(
+    conn: AsyncConnection[Any], collection_id: int, doc_id: str, version: str | None, op: str
+) -> None:
+    await conn.execute(
+        "INSERT INTO document_changes (collection_id, doc_id, version, op) VALUES (%s, %s, %s, %s)",
+        (collection_id, doc_id, version, op),
+    )
+
+
+# reading ------------------------------------------------------------------------------
+
+
+async def find(conn: AsyncConnection[Any], collection_id: int, ref: str) -> dict[str, Any] | None:
+    """A document by id, or by alias `scheme:value` when no id matches (11.2)."""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT * FROM documents WHERE collection_id = %s AND doc_id = %s",
+            (collection_id, ref),
+        )
+        row = await cur.fetchone()
+        if row is None and ":" in ref:
+            scheme, _, value = ref.partition(":")
+            await cur.execute(
+                "SELECT d.* FROM documents d JOIN document_aliases a ON a.document_id = d.id"
+                " WHERE a.collection_id = %s AND a.scheme = %s AND a.value = %s",
+                (collection_id, scheme, value),
+            )
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        await cur.execute(
+            "SELECT scheme || ':' || value AS alias FROM document_aliases"
+            " WHERE document_id = %s ORDER BY 1",
+            (row["id"],),
+        )
+        row["aliases"] = [r["alias"] for r in await cur.fetchall()]
+        return dict(row)
+
+
+def encode_cursor(doc_id: str) -> str:
+    return base64.urlsafe_b64encode(doc_id.encode()).decode().rstrip("=")
+
+
+def decode_cursor(cursor: str) -> str:
+    try:
+        return base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode()
+    except (ValueError, UnicodeDecodeError) as exc:
+        raise DocumentError(422, "invalid", "the cursor is not valid") from exc
+
+
+async def listing(
+    conn: AsyncConnection[Any], collection_id: int, limit: int, after: str | None
+) -> tuple[list[dict[str, Any]], str | None]:
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT doc_id, title, version, metadata_hash, updated_at FROM documents"
+            " WHERE collection_id = %s AND (%s::text IS NULL OR doc_id > %s)"
+            " ORDER BY doc_id LIMIT %s",
+            (collection_id, after, after, limit + 1),
+        )
+        rows = list(await cur.fetchall())
+    more = len(rows) > limit
+    rows = rows[:limit]
+    return rows, (encode_cursor(rows[-1]["doc_id"]) if more else None)
+
+
+# deleting and synchronising (10.5) --------------------------------------------------------
+
+
+async def delete(
+    conn: AsyncConnection[Any],
+    collection_id: int,
+    doc_id: str,
+    principal_id: int,
+    if_match: str | None,
+) -> None:
+    cur = await conn.execute(
+        "SELECT id, version FROM documents WHERE collection_id = %s AND doc_id = %s FOR UPDATE",
+        (collection_id, doc_id),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        raise DocumentError(404, "not_found", "document not found")
+    if if_match is not None and if_match != row[1]:
+        raise DocumentError(409, "version_mismatch", "the document has changed", version=row[1])
+    await conn.execute("DELETE FROM documents WHERE id = %s", (row[0],))
+    await _change(conn, collection_id, doc_id, None, "delete")
+    await auth_store.audit(conn, principal_id, "document.delete", "ok", object_id=doc_id)
+
+
+async def delete_many(
+    conn: AsyncConnection[Any],
+    collection_id: int,
+    doc_ids: list[str],
+    principal_id: int,
+    max_fraction: float,
+    force: bool,
+) -> dict[str, Any]:
+    cur = await conn.execute(
+        "SELECT count(*) FROM documents WHERE collection_id = %s", (collection_id,)
+    )
+    total_row = await cur.fetchone()
+    total = int(total_row[0]) if total_row else 0
+    cur = await conn.execute(
+        "SELECT doc_id FROM documents WHERE collection_id = %s AND doc_id = ANY(%s)",
+        (collection_id, doc_ids),
+    )
+    present = sorted(str(r[0]) for r in await cur.fetchall())
+    if len(present) > max_fraction * total and not force:
+        raise DocumentError(
+            409,
+            "prune_too_large",
+            f"deleting {len(present)} of {total} documents exceeds the limit; set force",
+            count=len(present),
+            total=total,
+        )
+    await conn.execute(
+        "DELETE FROM documents WHERE collection_id = %s AND doc_id = ANY(%s)",
+        (collection_id, present),
+    )
+    for doc_id in present:
+        await _change(conn, collection_id, doc_id, None, "delete")
+    await auth_store.audit(
+        conn, principal_id, "document.delete_many", "ok", detail={"count": len(present)}
+    )
+    return {"deleted": present, "missing": sorted(set(doc_ids) - set(present))}
+
+
+async def diff(
+    conn: AsyncConnection[Any],
+    collection_id: int,
+    manifest: list[tuple[str, str, str]],
+    allow_prune: bool,
+    max_fraction: float,
+) -> dict[str, Any]:
+    cur = await conn.execute(
+        "SELECT doc_id, version, metadata_hash FROM documents WHERE collection_id = %s",
+        (collection_id,),
+    )
+    stored = {str(d): (str(v), str(m)) for d, v, m in await cur.fetchall()}
+    wanted = {d: (v, m) for d, v, m in manifest}
+    to_upload = sorted(d for d, vm in wanted.items() if stored.get(d) != vm)
+    out: dict[str, Any] = {"to_upload": to_upload, "unchanged": len(wanted) - len(to_upload)}
+    if allow_prune:
+        to_delete = sorted(set(stored) - set(wanted))
+        out["to_delete"] = to_delete
+        out["prune_needs_force"] = len(to_delete) > max_fraction * len(stored)
+    return out
+
+
+async def changes(
+    conn: AsyncConnection[Any], collection_ids: dict[int, str], after: int, limit: int
+) -> tuple[list[dict[str, Any]], int]:
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT seq, collection_id, doc_id, version, op, at FROM document_changes"
+            " WHERE seq > %s AND collection_id = ANY(%s) ORDER BY seq LIMIT %s",
+            (after, list(collection_ids), limit),
+        )
+        rows = list(await cur.fetchall())
+    for r in rows:
+        r["collection"] = collection_ids[r.pop("collection_id")]
+    return rows, (rows[-1]["seq"] if rows else after)
