@@ -495,6 +495,10 @@ outline and line numbering. Chunks, vectors, the HNSW index and the lexical inde
 to an index. A document appears in every index of its collection once that index has
 been filled for it.
 
+Everything that changes the stored or embedded text of a chunk, including any context
+added to it (12.8), is part of the chunker and its version; nothing outside these fields
+may change it (8.7).
+
 Query expansion and reranking are not part of an index. They change nothing that is
 stored and remain per-request switches.
 
@@ -616,7 +620,8 @@ without a project file:
 
 Enabled packages append their own instructions (section 8).
 
-The text is generic. Per-deployment additions (for DELPHI: the collection descriptions,
+The text is generic. Guidance for one collection comes from its profile and is
+returned by `list_collections`, never added here (7.5). Per-deployment additions (for DELPHI: the collection descriptions,
 id formats, the preference for journal versions) come from config, so the DELPHI
 specifics never sit in code.
 
@@ -627,8 +632,9 @@ Every response that contains document text carries the citation fields of 4.6.
 Enabled packages add tools and fields to `outline` (section 8).
 
 **`list_collections`** — the readable collections with description, document count,
-default index, the other indexes and their status, and the filterable metadata fields
-with example values (qmd's `metadata` discovery). No parameters.
+default index, the other indexes and their status, the filterable metadata fields
+with example values (qmd's `metadata` discovery), and the profile's `guidance` (7.5).
+No parameters.
 
 **`search`**
 
@@ -922,6 +928,7 @@ A profile is a JSON object:
 {
   "fields":    { "<name>": {"type": "...", "from": "<path>"}, ... },      // 7.3
   "aliases":   { "<scheme>": {"from": "<path>", "normalise": [...]}, ... },// 7.4
+  "search":    { "expand_prompt": "<name>", "guidance": "<text>" },     // optional, 7.5
   "wiki":      { ... }   // optional, read only by pg-retrieve-wiki
 }
 ```
@@ -996,6 +1003,24 @@ document_aliases(doc_id, scheme, value)  UNIQUE (collection_id, scheme, value)
   aliases.
 - The HTTP API accepts the same filters and alias lookups.
 
+**Per-collection wording (decided 2026-11-29, resolving 8.8 item 12).** DELPHI needs
+physics wording and MBI institute wording in one service, so the optional `search` part
+of the profile carries it:
+
+- `expand_prompt` names a prompt from the service configuration (14.5) for query
+  expansion over this collection. Prompts stay configuration, so their text is reviewed
+  with the deployment and their version reaches caches and the config hash; the profile
+  only chooses one. A name that the configuration does not define is reported by
+  `list_collections` and treated as unset.
+- `guidance` is plain text for agents (at most 2,000 characters): id formats, which
+  version of a document to prefer, what the collection holds. `list_collections` returns
+  it with the collection. It is not added to the MCP server instructions (4.3), because a
+  collection admin writes it and it must reach only readers of that collection, labelled
+  as belonging to it.
+- A search whose collections name the same prompt expands with it; collections that
+  disagree, or name none, use `search.expand.prompt`. The response states the prompt
+  name and version used (13.3).
+
 ### 7.6 Decisions taken
 
 - The core models only metadata and aliases; everything domain-specific is a profile,
@@ -1047,7 +1072,6 @@ For in-process packages.
 | `validate(batch)` | before a batch is stored; may reject it with a list of problems | payload elements and links |
 | `outline_fields(doc, reader)` | when `outline` is built | elements and link counts |
 | `render(doc, text, reader, options)` | when `get_document` or a resource returns text | embeds; must keep line numbers |
-| `chunk_context(doc)` | when chunks are built | plain metadata such as page title or parent topic, stored with the chunk |
 | `expand_hits(hits, reader)` | after fusion, before rerank, only when a request asks for it | graph expansion along links |
 | `routes()`, `mcp_tools()`, `instructions()` | at startup | its HTTP routes, MCP tools and server instructions |
 | `profile_changed(collection)` | after a profile change, in the background | re-validation and re-resolution |
@@ -1231,8 +1255,14 @@ current.
 - The core's write API is single-document put and delete with a version check; MCP write
   tools are pg-retrieve-wiki's. pg-retrieve-wiki does not use this API (8.9); it
   serves the plain-search user of review S1 and other clients.
-- Graph expansion and chunk context are hook points in the search pipeline, so that
-  pg-retrieve-wiki can improve retrieval without the core knowing about links.
+- Graph expansion is a hook point in the search pipeline, so that pg-retrieve-wiki can
+  improve retrieval without the core knowing about links.
+- There is no `chunk_context` hook (decided 2026-11-29, resolving 8.8 item 5). Whatever
+  changes the text that is embedded or indexed belongs to the chunker, so its version is
+  in `chunker_version` and a change means a new index (3.2). Context that only travels
+  with a hit is document metadata, returned with `fields` (11.3). Keeping hook output out
+  of indexed text means a package upgrade or a renamed parent topic never makes an index
+  stale behind its fingerprint.
 
 ### 8.8 Open points in the contract
 
@@ -1251,14 +1281,13 @@ Found in the review of 2026-11-27. Each needs a decision and a place in the spec
 4. **Change feed.** A package running as a separate client has no `after_store` hook.
    It needs a way to learn that documents changed or were deleted: a poll on
    `updated_at` and `version`, or a webhook.
-5. **`chunk_context` and the index fingerprint.** If a hook adds page titles to chunks,
-   does the text change the embeddings? Then the hook's output is part of the index
-   definition (3.2) and its version part of the fingerprint, or the context is
-   metadata only and never embedded. Decide which; the second is simpler.
+5. ~~**`chunk_context` and the index fingerprint.**~~ **Decided 2026-11-29:** the hook is
+   dropped; embedded context is a chunker option, other context is metadata (8.7).
 6. **`expand_hits` and evaluation.** It needs a per-request switch and its own score
    component, like the other stages, so the evaluation can compare with and without it.
-7. **Page provenance** for citations stays open until page markers or the Docling JSON
-   fallback are decided (CLAUDE.md "Page markers").
+7. **Page provenance.** Resolved 2026-11-29: the core takes a `pages` map, markers are
+   a client-side convention (10.7), and the Docling JSON fallback belongs to the
+   deployment package (A.3).
 8. **Hit metadata and full text** (review G2, G3): `search` and `get_chunk` should return
    named profile fields (licence, source URL) and optionally the full chunk text.
 9. **Superseded chunks** (G4): a chunk id that no longer exists must return a
@@ -1266,14 +1295,18 @@ Found in the review of 2026-11-27. Each needs a decision and a place in the spec
 10. **Deletions** (G8): a mirror mode that deletes documents absent from the manifest.
 11. ~~Two writers (G9)~~ **Decided 2026-11-28:** for a wiki kept in Git, Git is the only
     writer to the index; see 8.9.
-12. **Per-collection query expansion and instructions** (G12), and several group providers
-    at once (G13).
-13. **Identity of the chat server** (G6): token exchange for acting as a user.
+12. ~~**Per-collection query expansion and instructions** (G12), and several group
+    providers at once (G13).~~ **Decided:** G13 by 1.4 (sources per issuer, unioned and
+    prefixed), G12 on 2026-11-29 by the profile's `search` part (7.5).
+13. ~~**Identity of the chat server** (G6).~~ **Decided 2026-11-29 (8.7):** the agent passes
+    the caller's own token (a pg-retrieve token, or a JWT whose audience includes
+    pg-retrieve) to the core; no token exchange, no trusted header.
 
 The scenario walk-through behind items 8 to 13 is in `docs/design-review-2026-11-27.md`.
 
 Resolved on 2026-11-28 by sections 9 to 11 and 13: items 1 (10.2), 2 and 3 (11.5), 4
-(10.6), 6 (13.7), 8 (11.3), 9 (11.4) and 10 (10.5). Still open: 5, 7, 12 and 13.
+(10.6), 6 (13.7), 8 (11.3), 9 (11.4) and 10 (10.5); on 2026-11-29 items 5 (8.7), 7 (10.7),
+12 (7.5, 1.4) and 13 (8.7). Nothing in this list is open.
 
 ### 8.9 The wiki write path (decided 2026-11-28)
 
@@ -1375,8 +1408,7 @@ document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
 - **`pages`** maps characters to PDF pages: a list of `{"page": 12, "start": 3120}` with
   `start` a character offset into `text`, ascending, supplied by the client. `NULL` means
   unknown. The core does not know how a corpus produces it; page markers in the
-  Markdown or a Docling JSON are the ingestion chain's business (CLAUDE.md "Page
-  markers"). A chunk's `page_start` and `page_end` are the pages of its first and last
+  Markdown (10.7) or a Docling JSON (A.3) are the ingestion chain's business. A chunk's `page_start` and `page_end` are the pages of its first and last
   character, or `NULL` when `pages` is `NULL`, never guessed.
 - **`chunks`** of all indexes share one table (6.3). `part` is `text` or `table` (5.2).
   `doc_version` is the version the chunk was cut from.
@@ -1563,6 +1595,35 @@ it walks the directory the user names, uses the relative path without extension 
 prunes. It reads no sidecars and knows no corpus. Corpus-specific chains (8.6) use the
 same client library, `pg_retrieve.client`, and the same endpoints.
 
+**Page markers (decided 2026-11-29).** The server never parses page markers; it takes the
+`pages` map of 9.2. The client library provides `pg_retrieve.client.pages_from_markers(text)`,
+which turns markers in Markdown into that map, and the generic CLI applies it to every
+file. The convention, so that exporters have something to aim for:
+
+- A marker is a whole line, an HTML comment: `<!-- page: 12 -->`, which starts PDF page 12
+  and is valid for all text up to the next marker. The numbered form is preferred because
+  it survives excerpts and pages without text.
+- The unnumbered form `<!-- page-break -->` is what a plain Docling export with
+  `page_break_placeholder` produces. It separates two pages and is counted from
+  `first_page` (default 1, from the frontmatter key `source.first_page` when present).
+  Text before the first numbered marker is page `first_page`.
+- Page numbers are PDF page indexes counted from 1, not printed page labels. Mixed forms
+  in one file, a number that goes backwards, or an unparsable marker fail the file with
+  its line number; nothing is guessed.
+- The client removes the marker lines from the text before sending it. With a marker line
+  that has a blank line on both sides, one of the two blank lines goes too, so paragraph
+  structure is unchanged. `pages[].start` offsets refer to the text as sent and stored, so
+  chunks, vectors and the lexical index never see a marker.
+- Files without markers send no `pages`; their pages are `null`.
+
+A consequence to know: line numbers (4.6) count the stored text, so for a file with
+markers they differ from the line numbers of the exported file. Citations by line made
+against the old, marker-free DELPHI files stay valid, because those files are ingested
+as they are.
+
+Corpus-specific ways to produce `pages` (such as reading Docling JSON provenance) belong to
+the deployment package, which posts `pages` directly (A.3).
+
 ### 10.8 Scheduled ingestion
 
 The service has no scheduler and runs no ingestion of its own. Keeping a collection
@@ -1626,6 +1687,8 @@ owns the text of a document, and metadata comes from the same job or through it.
   2026-11-28, resolving 8.8 item 10).
 - Whole-document write with a version check is part of the core API (resolving 8.8 item 1).
 - The change feed is a core endpoint (resolving 8.8 item 4).
+- Page provenance reaches the core only as the `pages` map; markers are a client-side
+  convention (10.7), never parsed by the server (decided 2026-11-29, resolving 8.8 item 7).
 
 ## 11. HTTP API
 
@@ -2137,7 +2200,8 @@ The plan is the list of queries each leg runs. Every query carries a weight for 
   `search.expand.max_vec` (default 2) vector queries, and a `hyde` passage when
   `search.expand.hyde` is on (default off, CLAUDE.md), each with weight 1.
 - **Expansion backends.** `prompt` (a small chat model with instructions; the prompt text
-  is configuration with a version) or `qmd` (the query-expansion model, local or served).
+  is configuration with a version, chosen per collection by the profile, 7.5) or `qmd`
+  (the query-expansion model, local or served).
   Both return typed lines, `lex: ...`, `vec: ...`, `hyde: ...`, parsed the same way;
   unknown lines are ignored. Results are cached by backend, model, prompt version and
   query. A timeout (`search.expand.timeout_ms`, default 3000) or a parse failure falls
@@ -2458,7 +2522,7 @@ search:
     enabled: false
     backend: prompt                   # or qmd
     model: null                       # a name from models.chat
-    prompt: expand_default            # a prompt name (14.5)
+    prompt: expand_default            # a prompt name (14.5); profiles may choose another (7.5)
     max_lex: 2
     max_vec: 2
     hyde: false
@@ -2736,3 +2800,10 @@ notes without every collaboration paper.
   person ids are kept in the metadata as delivered but are not declared fields.
 - With pg-retrieve-wiki enabled, it also posts results, limits, authors and references as
   pg-retrieve-wiki specifies (carried over from `docs/spec-knowledge.md` appendix A.3).
+- **Pages.** Preferred source: page markers added upstream at export (10.7); the generic
+  client converts them. Fallback until they exist: `pg-retrieve-delphi` reads the Docling
+  JSON next to the Markdown, finds each text item's page (`prov[].page_no`) and maps it to
+  a character offset in the Markdown by matching the item's text in order, and posts the
+  result as `pages`. Items that cannot be matched are reported, and the document gets no
+  `pages` rather than a guessed one. Both routes give the same map, so the choice can be
+  checked by running both on a sample.
