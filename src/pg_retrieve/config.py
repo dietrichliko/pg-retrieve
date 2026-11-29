@@ -157,6 +157,8 @@ class AuthConfig(Section):
     static_file: str | None = None
     header_name: str = "X-Forwarded-User"
     admins: list[str] = []
+    token_default_days: int = Field(90, ge=1)
+    token_max_days: int = Field(365, ge=1)
     group_cache_ttl: int = Field(300, ge=0)
     claim_max_age: int = Field(604800, ge=0)
     lookup_stale_max: int = Field(86400, ge=0)
@@ -172,6 +174,8 @@ class AuthConfig(Section):
             raise ValueError("providers must not repeat")
         if "oidc" in self.providers and not self.issuers:
             raise ValueError("the oidc provider needs at least one issuer")
+        if self.token_default_days > self.token_max_days:
+            raise ValueError("token_default_days must not exceed token_max_days")
         return self
 
 

@@ -7,6 +7,7 @@ import sys
 
 import psycopg
 
+from pg_retrieve.auth import cli as auth_cli
 from pg_retrieve.config import ConfigError, load_config, missing_secrets
 from pg_retrieve.db import migrations
 
@@ -29,9 +30,12 @@ def main(argv: list[str] | None = None) -> int:
         description="Runs the service with the configuration of PG_RETRIEVE_CONFIG and the "
         "PGR_ overrides; the database from the libpq variables.",
     )
+    auth_cli.add_parser(sub)
     args = parser.parse_args(argv)
     if args.command == "serve":
         return _serve()
+    if args.command == "auth":
+        return auth_cli.run(args)
 
     try:
         schema = args.schema or load_config().database.schema_

@@ -1,0 +1,316 @@
+"""Identity, tokens, collections and grants (docs/spec.md 1.5, 1.7, 11.2)."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from fastapi import APIRouter, Response
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from pg_retrieve.api.deps import CallerDep, ConnDep, Service, ServiceDep, audit_denied
+from pg_retrieve.api.errors import ApiError, forbidden, not_found
+from pg_retrieve.auth import store
+from pg_retrieve.auth.model import (
+    Caller,
+    Grant,
+    Role,
+    matches,
+    valid_collection_name,
+    valid_pattern,
+)
+
+router = APIRouter()
+
+RoleName = Literal["read", "write", "admin"]
+
+
+class Body(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+# identity and tokens --------------------------------------------------------------------
+
+
+@router.get("/me")
+async def me(who: CallerDep, conn: ConnDep) -> dict[str, Any]:
+    cur = await conn.execute(
+        "SELECT subject, display_name, email FROM principals WHERE id = %s", (who.principal_id,)
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    visible = await store.visible_collections(conn, who)
+    return {
+        "subject": row[0],
+        "display_name": row[1],
+        "email": row[2],
+        "groups": [{"name": g, "source": "static"} for g in sorted(who.groups)],
+        "service_admin": who.service_admin,
+        "token": {
+            "id": who.token_id,
+            "label": who.token_label,
+            "role_ceiling": str(who.role_ceiling) if who.role_ceiling else None,
+            "collection_pattern": who.collection_pattern,
+        },
+        "collections": [{"name": n, "role": str(r)} for n, (_, r) in visible.items()],
+    }
+
+
+class TokenRequest(Body):
+    label: str = Field(min_length=1, max_length=100)
+    expires_in_days: int | None = None
+    role_ceiling: RoleName | None = None
+    collection_pattern: str | None = None
+
+    @field_validator("collection_pattern")
+    @classmethod
+    def _pattern(cls, v: str | None) -> str | None:
+        if v is not None and not valid_pattern(v):
+            raise ValueError("a collection name, or a prefix followed by /*")
+        return v
+
+
+def _unrestricted(who: Caller) -> None:
+    if who.restricted:
+        raise forbidden("only an unrestricted token may manage tokens")
+
+
+@router.get("/me/tokens")
+async def my_tokens(who: CallerDep, conn: ConnDep) -> dict[str, Any]:
+    _unrestricted(who)
+    return {"tokens": await store.list_tokens(conn, who.principal_id)}
+
+
+@router.post("/me/tokens", status_code=201)
+async def create_token(
+    body: TokenRequest, who: CallerDep, conn: ConnDep, svc: ServiceDep
+) -> dict[str, Any]:
+    _unrestricted(who)
+    try:
+        new = await store.create_token(
+            conn,
+            who.principal_id,
+            body.label,
+            svc.config.auth,
+            expires_in_days=body.expires_in_days,
+            role_ceiling=Role.parse(body.role_ceiling) if body.role_ceiling else None,
+            collection_pattern=body.collection_pattern,
+        )
+    except store.AuthError as exc:
+        raise ApiError(422, "invalid", str(exc)) from exc
+    await store.audit(conn, who.principal_id, "token.create", "ok", object_id=str(new.id))
+    return {
+        "id": new.id,
+        "token": new.token,
+        "label": body.label,
+        "expires_at": new.expires_at,
+        "role_ceiling": body.role_ceiling,
+        "collection_pattern": body.collection_pattern,
+    }
+
+
+@router.delete("/me/tokens/{token_id}", status_code=204)
+async def revoke_token(token_id: int, who: CallerDep, conn: ConnDep) -> Response:
+    _unrestricted(who)
+    if not await store.revoke_token(conn, who.principal_id, token_id):
+        raise not_found("token")
+    await store.audit(conn, who.principal_id, "token.revoke", "ok", object_id=str(token_id))
+    return Response(status_code=204)
+
+
+# collections --------------------------------------------------------------------------
+
+
+class CollectionRequest(Body):
+    name: str = Field(max_length=200)
+    description: str = ""
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str) -> str:
+        if not valid_collection_name(v):
+            raise ValueError(
+                "names are segments of letters, digits, '.', '_', '-' joined by '/',"
+                " and no segment may be a reserved word such as 'grants'"
+            )
+        return v
+
+
+def _collection_out(c: store.Collection, role: Role) -> dict[str, Any]:
+    return {
+        "name": c.name,
+        "description": c.description,
+        "role": str(role),
+        "created_at": c.created_at,
+    }
+
+
+async def _require(
+    svc: Service, conn: ConnDep, who: Caller, name: str, role: Role, action: str
+) -> tuple[store.Collection, Role]:
+    """404 when the collection is invisible, 403 when the role is too low (1.5)."""
+    visible = await store.visible_collections(conn, who)
+    if name not in visible:
+        raise not_found("collection")
+    coll, held = visible[name]
+    if held < role:
+        await audit_denied(svc, who, action, name)
+        raise forbidden(f"needs {role} on {name}")
+    return coll, held
+
+
+@router.get("/collections")
+async def list_collections(who: CallerDep, conn: ConnDep) -> dict[str, Any]:
+    visible = await store.visible_collections(conn, who)
+    return {"collections": [_collection_out(c, r) for c, r in visible.values()]}
+
+
+@router.post("/collections", status_code=201)
+async def create_collection(
+    body: CollectionRequest, who: CallerDep, conn: ConnDep, svc: ServiceDep
+) -> dict[str, Any]:
+    if not who.service_admin:
+        await audit_denied(svc, who, "collection.create", body.name)
+        raise forbidden("creating collections needs a service administrator")
+    cur = await conn.execute(
+        "INSERT INTO collections (name, description) VALUES (%s, %s)"
+        " ON CONFLICT (name) DO NOTHING RETURNING id, name, description, created_at",
+        (body.name, body.description),
+    )
+    row = await cur.fetchone()
+    if row is None:
+        raise ApiError(409, "exists", f"collection {body.name} exists")
+    await store.audit(conn, who.principal_id, "collection.create", "ok", collection=body.name)
+    return _collection_out(store.Collection(*row), Role.ADMIN)
+
+
+@router.get("/collections/{name:path}/grants")
+async def collection_grants(
+    name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep
+) -> dict[str, Any]:
+    await _require(svc, conn, who, name, Role.ADMIN, "grants.list")
+    grants = [g for g in await store.list_grants(conn) if matches(g.pattern, name)]
+    return {"grants": [_grant_out(g, inherited=g.pattern != name) for g in grants]}
+
+
+class GrantRequest(Body):
+    subject_kind: Literal["principal", "group"]
+    subject: str = Field(min_length=1, max_length=200)
+    role: RoleName
+
+
+@router.post("/collections/{name:path}/grants", status_code=201)
+async def grant_on_collection(
+    name: str, body: GrantRequest, who: CallerDep, conn: ConnDep, svc: ServiceDep
+) -> dict[str, Any]:
+    await _require(svc, conn, who, name, Role.ADMIN, "grant.put")
+    grant = await store.put_grant(
+        conn, body.subject_kind, body.subject, name, Role.parse(body.role), who.principal_id
+    )
+    await _audit_grant(conn, who, "grant.put", grant)
+    return _grant_out(grant, inherited=False)
+
+
+@router.delete("/collections/{name:path}/grants/{grant_id}", status_code=204)
+async def revoke_on_collection(
+    name: str, grant_id: int, who: CallerDep, conn: ConnDep, svc: ServiceDep
+) -> Response:
+    await _require(svc, conn, who, name, Role.ADMIN, "grant.delete")
+    existing = {g.id: g for g in await store.list_grants(conn)}
+    grant = existing.get(grant_id)
+    if grant is None or grant.pattern != name:
+        raise not_found("grant on this collection")
+    await store.delete_grant(conn, grant_id)
+    await _audit_grant(conn, who, "grant.delete", grant)
+    return Response(status_code=204)
+
+
+@router.get("/collections/{name:path}")
+async def get_collection(name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> Any:
+    coll, role = await _require(svc, conn, who, name, Role.READ, "collection.get")
+    return _collection_out(coll, role)
+
+
+@router.delete("/collections/{name:path}", status_code=204)
+async def delete_collection(name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> Response:
+    coll, _ = await _require(svc, conn, who, name, Role.ADMIN, "collection.delete")
+    await conn.execute("DELETE FROM collections WHERE id = %s", (coll.id,))
+    await store.audit(conn, who.principal_id, "collection.delete", "ok", collection=name)
+    return Response(status_code=204)
+
+
+# grants for service administrators ------------------------------------------------------
+
+
+class PatternGrantRequest(GrantRequest):
+    collection_pattern: str
+
+    @field_validator("collection_pattern")
+    @classmethod
+    def _pattern(cls, v: str) -> str:
+        if not valid_pattern(v):
+            raise ValueError("a collection name, or a prefix followed by /*")
+        return v
+
+
+async def _service_admin(svc: Service, who: Caller, action: str) -> None:
+    if not who.service_admin:
+        await audit_denied(svc, who, action)
+        raise forbidden("needs a service administrator")
+
+
+@router.get("/grants")
+async def all_grants(who: CallerDep, conn: ConnDep, svc: ServiceDep) -> dict[str, Any]:
+    await _service_admin(svc, who, "grants.list")
+    return {"grants": [_grant_out(g) for g in await store.list_grants(conn)]}
+
+
+@router.post("/grants", status_code=201)
+async def put_grant(
+    body: PatternGrantRequest, who: CallerDep, conn: ConnDep, svc: ServiceDep
+) -> dict[str, Any]:
+    await _service_admin(svc, who, "grant.put")
+    grant = await store.put_grant(
+        conn,
+        body.subject_kind,
+        body.subject,
+        body.collection_pattern,
+        Role.parse(body.role),
+        who.principal_id,
+    )
+    await _audit_grant(conn, who, "grant.put", grant)
+    return _grant_out(grant)
+
+
+@router.delete("/grants/{grant_id}", status_code=204)
+async def delete_grant(grant_id: int, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> Response:
+    await _service_admin(svc, who, "grant.delete")
+    grant = await store.delete_grant(conn, grant_id)
+    if grant is None:
+        raise not_found("grant")
+    await _audit_grant(conn, who, "grant.delete", grant)
+    return Response(status_code=204)
+
+
+def _grant_out(g: Grant, inherited: bool | None = None) -> dict[str, Any]:
+    out: dict[str, Any] = {
+        "id": g.id,
+        "subject_kind": g.subject_kind,
+        "subject": g.subject,
+        "collection_pattern": g.pattern,
+        "role": str(g.role),
+    }
+    if inherited is not None:
+        out["inherited"] = inherited
+    return out
+
+
+async def _audit_grant(conn: ConnDep, who: Caller, action: str, g: Grant) -> None:
+    await store.audit(
+        conn,
+        who.principal_id,
+        action,
+        "ok",
+        collection=g.pattern,
+        object_id=str(g.id),
+        detail={"subject_kind": g.subject_kind, "subject": g.subject, "role": str(g.role)},
+    )

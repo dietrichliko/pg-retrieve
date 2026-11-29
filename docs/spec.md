@@ -203,6 +203,38 @@ Kept minimal. All of it is also available to OIDC deployments.
 - One static HTML page (`/ui/me`) over those endpoints, so a user can log in through
   OIDC when configured, see their collections, and create or revoke tokens. No framework.
 
+**Details (decided 2026-11-29, when implementing tokens):**
+
+- **Local principals** have a subject without `:` (`dliko`, `ingest-delphi`). OIDC
+  subjects always contain one (`<issuer>:<sub>`, 1.3), so the two never collide, and an
+  entry of `auth.admins` can name either a principal subject or a group.
+- **Tokens** are `pgr_` followed by 43 characters of URL-safe base64 (32 random bytes).
+  The database keeps the SHA-256 of the whole string. A token is valid while it is not
+  revoked, not expired and its principal is not disabled; otherwise the request is 401,
+  as is a request without a token. `last_used_at` is updated at most once a minute.
+- **Expiry.** Every token expires: `expires_in_days` defaults to `auth.token_default_days`
+  (90) and may not exceed `auth.token_max_days` (365), for the CLI as for HTTP.
+- **Restricted tokens.** A token's `role_ceiling` caps every role it yields, and its
+  `collection_pattern` hides every collection that does not match. Service-administrator
+  powers need a token with neither restriction, so a token handed to an agent can never
+  administer the service. Likewise only an unrestricted token may create or revoke
+  tokens (`/me/tokens`); otherwise a restricted token could mint an unrestricted one.
+- **Reserved segments.** Collection names may contain `/`, so the words that follow a
+  collection in the API (`grants`, `documents`, `indexes`, `lexicons`, `profiles`,
+  `diff`, `default-index`) may not be a segment of a collection name.
+- **Patterns.** A grant or token pattern is a collection name, matching that collection
+  only, or a prefix with `/*` (`delphi/*`), matching every collection below it but not
+  `delphi` itself. There is no pattern for all collections; service administrators have
+  that.
+- **Static groups** are stored without prefix and appear with the static source's prefix
+  (default `local:`): a member of `admins` in `group_members` is in `local:admins`.
+- **Grants over HTTP.** A collection admin grants and revokes on that collection's exact
+  name; `GET /collections/{c}/grants` also shows the prefix grants that reach it, marked
+  `inherited`, which only a service administrator changes (CLI or `POST /grants`).
+- **The first administrator.** `pg-retrieve auth principal create <name>`, then
+  `pg-retrieve auth token create <name>`, run with database access; the name, or a group
+  it is in, must be listed in `auth.admins`.
+
 ### 1.8 Audit
 
 An append-only table records admin and write actions: time, principal, action,
@@ -1711,6 +1743,7 @@ owns the text of a document, and metadata comes from the same job or through it.
 | Identity | `GET /me`, `GET/POST /me/tokens`, `DELETE /me/tokens/{id}` (1.7) | any |
 | Collections | `GET /collections`, `POST /collections`, `GET/PATCH/DELETE /collections/{c}` | read / service admin / admin |
 | Grants | `GET/POST/DELETE /collections/{c}/grants` (1.7) | admin |
+| | `GET/POST/DELETE /grants` (all grants, prefix patterns) | service admin |
 | Profiles, lexicons | `/profiles`, `/lexicons`, `/collections/{c}/profiles`, `/collections/{c}/lexicons` (2.6, 7.2) | read / admin |
 | Indexes | `GET/POST /collections/{c}/indexes`, `GET/DELETE .../{index}`, `PUT .../{index}/status`, `PUT /collections/{c}/default-index` (3.5) | read / admin |
 | Documents | `GET /collections/{c}/documents` (list, `fields=`, filters, cursor) | read |
@@ -2474,7 +2507,9 @@ auth:                                 # sections 1.3, 1.4, 1.10
   groups: [static]                    # sources for principals without an issuer (1.4)
   static_file: null                   # YAML group mapping for the static source
   header_name: X-Forwarded-User       # the subject header of the header provider (1.3)
-  admins: []                          # principals and groups (1.2)
+  admins: []                          # principal subjects and groups (1.2, 1.7)
+  token_default_days: 90
+  token_max_days: 365
   group_cache_ttl: 300                # seconds
   claim_max_age: 604800               # seconds
   lookup_stale_max: 86400             # seconds
