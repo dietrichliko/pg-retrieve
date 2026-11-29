@@ -189,7 +189,8 @@ package, so that anyone can deploy just the hybrid search:
 - Python ≥ 3.12 with `uv`, FastAPI (served by Uvicorn), psycopg 3 (async, with
   `psycopg_pool`), the pgvector Python adapter, the official `mcp` SDK (its built-in
   FastMCP API, not the separate FastMCP 2 package) and Pydantic for schemas.
-- Configuration with pydantic-settings and PyYAML (`docs/spec.md` section 14).
+- Configuration with Pydantic models and PyYAML (`docs/spec.md` section 14; pydantic-settings
+  was tried and dropped, 14.9).
 - The `local` model backend as an optional extra (candidate: `llama-cpp-python`, as
   qmd uses llama.cpp). Not installed in the service image. Confirm before adding.
 - SQL migrations as plain numbered `.sql` files, runnable without superuser rights.
