@@ -205,7 +205,13 @@ package, so that anyone can deploy just the hybrid search:
   commit messages must be conventional commits (`feat:`, `fix:`, `docs:`, ...). Only
   `feat` and `fix` (and breaking changes) bump the version.
 - CI (`.github/workflows/ci.yml`) runs lint, types and tests on every push and builds
-  the sdist and wheel as an artifact.
+  the sdist and wheel as an artifact. Its tests use a pgvector service container.
+- Database tests need `PGR_TEST_DSN`; `eval "$(scripts/test-db.sh start)"` starts a
+  disposable PostgreSQL 17 + pgvector in podman and prints it (works with lxplus's
+  rootless podman). Never point it at DBOD: the shell's `PG*` variables usually do, which
+  is why tests ignore them. Without `PGR_TEST_DSN` database tests are skipped.
+- Schema changes are new numbered files in `src/pg_retrieve/migrations/`; applied files
+  are never edited (spec 9.4). `pg-retrieve migrate [--check]` applies or reports them.
 - Releases: `scripts/release.sh [--dry-run] [patch|minor|major|<version>]` on a clean,
   pushed `main`. `cz bump` updates every version location (`pyproject.toml`, `uv.lock`
   and the `version_files` list in `[tool.commitizen]`; add new places there), writes
@@ -243,7 +249,8 @@ package, so that anyone can deploy just the hybrid search:
   equations in the chunker), 6 (lexical backends, including BM25 in SQL), 7 (metadata,
   profiles and aliases; appendix A is the scientific profile) and 8 (extensions and
   hook points), 9 (documents and chunks), 10 (ingest), 11 (HTTP API), 12
-  (chunker), 13 (search pipeline) and 14 (configuration) are written.
+  (chunker), 13 (search pipeline) and 14 (configuration) are written; 9.4 covers the
+  schema and migrations.
 - `docs/spec-knowledge.md` — draft spec of the wiki layer (agent writes, elements, typed
   links, embeds, per-reader link status, DELPHI mapping). Moved out of scope on
   2026-11-27: it belongs to the pg-retrieve-wiki repository and is kept here only until carried

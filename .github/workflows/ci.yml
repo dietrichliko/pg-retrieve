@@ -15,8 +15,19 @@ jobs:
     strategy:
       matrix:
         python: ["3.12", "3.13"]
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg17
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
     env:
       UV_PYTHON: ${{ matrix.python }}
+      PGR_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=test dbname=postgres sslmode=disable
+      PGR_TEST_REQUIRE_DB: "1"
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.0
