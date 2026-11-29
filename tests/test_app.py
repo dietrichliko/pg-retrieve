@@ -10,6 +10,7 @@ from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from psycopg import sql
 
+from pg_retrieve import cli
 from pg_retrieve.app import create_app
 from pg_retrieve.config import Config
 from pg_retrieve.telemetry import Telemetry, setup_telemetry
@@ -97,8 +98,20 @@ def test_check_mode_refuses_pending_migrations(
         pass
 
 
-def test_info(client: TestClient, config: Config) -> None:
-    body = client.get("/info").json()
+def test_info(
+    client: TestClient,
+    config: Config,
+    test_dsn: str,
+    schema: str,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    assert client.get("/info").status_code == 401
+    args = ["auth", "--dsn", test_dsn, "--schema", schema]
+    assert cli.main([*args, "principal", "create", "eval"]) == 0
+    capsys.readouterr()
+    assert cli.main([*args, "token", "create", "eval", "--label", "eval"]) == 0
+    token = capsys.readouterr().out.splitlines()[0]
+    body = client.get("/info", headers={"Authorization": f"Bearer {token}"}).json()
     assert body["config_hash"] == config.config_hash
     assert body["version"]
     assert body["telemetry"] == {"capture_content": False}

@@ -219,6 +219,9 @@ Kept minimal. All of it is also available to OIDC deployments.
   powers need a token with neither restriction, so a token handed to an agent can never
   administer the service. Likewise only an unrestricted token may create or revoke
   tokens (`/me/tokens`); otherwise a restricted token could mint an unrestricted one.
+- **Reserved segments.** Collection names may contain `/`, so the words that follow a
+  collection in the API (`grants`, `documents`, `indexes`, `lexicons`, `profiles`,
+  `diff`, `default-index`) may not be a segment of a collection name.
 - **Patterns.** A grant or token pattern is a collection name, matching that collection
   only, or a prefix with `/*` (`delphi/*`), matching every collection below it but not
   `delphi` itself. There is no pattern for all collections; service administrators have

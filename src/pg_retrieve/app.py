@@ -1,8 +1,8 @@
 """The HTTP service: application factory, lifecycle and the service endpoints.
 
-`/health`, `/ready` (14.7) and `/info` (11.6). Collections, documents and search are
-added by later modules. `/info` carries only service-wide parts until authentication
-exists; the parts per readable collection need a principal (11.2).
+`/health`, `/ready` (14.7) and `/info` (11.6); identity, collections and grants from
+`pg_retrieve.api.routes`. `/info` needs a caller; its parts per readable collection
+come with indexes.
 """
 
 from __future__ import annotations
@@ -12,11 +12,10 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from dataclasses import dataclass
 from typing import Any
 
 import psycopg
-from fastapi import FastAPI, Request
+from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from opentelemetry import context as otel_context
 from opentelemetry import trace
@@ -27,6 +26,10 @@ from psycopg_pool import AsyncConnectionPool, PoolTimeout
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import pg_retrieve
+from pg_retrieve.api import errors
+from pg_retrieve.api.deps import CallerDep, Service, ServiceDep
+from pg_retrieve.api.routes import router
+from pg_retrieve.auth.store import StaticSource
 from pg_retrieve.config import Config
 from pg_retrieve.db import migrations
 from pg_retrieve.telemetry import Telemetry, setup_logging, setup_telemetry
@@ -38,13 +41,7 @@ READY_TIMEOUT_S = 2.0
 TRACE_HEADER = b"x-trace-id"
 
 
-@dataclass
-class Service:
-    """What a request needs, built once per process (no local state beyond this)."""
-
-    config: Config
-    telemetry: Telemetry
-    pool: AsyncConnectionPool
+IMPLEMENTED_PROVIDERS = {"token"}
 
 
 def create_app(
@@ -55,6 +52,10 @@ def create_app(
 ) -> FastAPI:
     """Build the application. `conninfo` empty means the libpq variables (14.2)."""
     tel = telemetry or setup_telemetry(config)
+    missing = [p for p in config.auth.providers if p not in IMPLEMENTED_PROVIDERS]
+    if missing:
+        raise RuntimeError(f"auth providers not implemented yet: {', '.join(missing)}")
+    static = StaticSource.from_config(config.auth)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -68,7 +69,7 @@ def create_app(
             open=False,
         )
         await pool.open(wait=False)
-        app.state.service = Service(config, tel, pool)
+        app.state.service = Service(config, tel, pool, static)
         log.info("started", extra={"version": pg_retrieve.__version__})
         try:
             yield
@@ -85,21 +86,21 @@ def create_app(
         redoc_url=None,
     )
     app.add_middleware(TraceMiddleware, tracer=tel.tracer)
+    errors.install(app)
+    app.include_router(router)
 
     @app.get("/health")
     async def health() -> dict[str, str]:
         return {"status": "ok"}
 
     @app.get("/ready")
-    async def ready(request: Request) -> JSONResponse:
-        svc: Service = request.app.state.service
+    async def ready(svc: ServiceDep) -> JSONResponse:
         checks = await _ready_checks(svc)
         ok = all(v == "ok" for v in checks.values())
         return JSONResponse({"status": "ok" if ok else "unavailable", **checks}, 200 if ok else 503)
 
     @app.get("/info")
-    async def info(request: Request) -> dict[str, Any]:
-        svc: Service = request.app.state.service
+    async def info(svc: ServiceDep, _: CallerDep) -> dict[str, Any]:
         return _info(svc.config)
 
     return app
