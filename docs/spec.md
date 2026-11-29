@@ -490,6 +490,21 @@ Endpoints:
 The response of an upload and a fetch carries `name`, `version`, `hash`, `scope`,
 `created_by`, `created_at` and, on fetch, the lexicon itself.
 
+**Details (decided 2026-11-29, when implementing storage):**
+
+- **Body.** An upload's body is the lexicon JSON itself; its size is checked on the raw
+  bytes before parsing.
+- **Hash** is the SHA-256 hex of the canonical JSON (sorted keys, no whitespace); its
+  first 12 digits are the lexicon hash in the normaliser version (2.3).
+- **Idempotent uploads.** An upload equal to the latest version of that name returns it
+  (`"created": false`) instead of adding a version, so start-up registration and
+  re-runs of a deployment package add nothing.
+- **References** are `name@<n>` or `name@latest`. A collection's own object of that name
+  wins over a service one.
+- **Shape** (2.3): every section optional; unknown sections rejected; tables of strings
+  where 2.3 shows them. An `aliases` entry between slashes is a regex: it must compile,
+  and is accepted only in service lexicons.
+
 ### 2.7 Decisions taken
 
 - Plugin interface with a lexicon-driven built-in, not a rule language (decided
@@ -979,7 +994,17 @@ A profile is a JSON object:
 - Metadata and aliases belong to documents, not to indexes, so a profile change needs no
   new index. The server re-derives filter values and aliases from the stored frontmatter
   in the background; the collection reports progress, and filters use the old values
-  until it completes.
+  until it completes. Until the service has background jobs, the re-derivation runs in
+  the request (`PATCH /collections/{c}` with `profile`), in one transaction: a change
+  that would give any document a profile error or an alias conflict is refused with 422
+  and the list of problems, and nothing changes.
+- **Profile validation** (decided 2026-11-29): `fields` maps names
+  (`[a-z][a-z0-9_]*`) to a `type` from 7.3 and an optional `from` path; `aliases` maps
+  schemes to a `from` path and `normalise` steps from 7.4, `replace:` only in service
+  profiles and with a regex that compiles. Other top-level parts are kept unchecked.
+  Profiles are stored, versioned, referenced and uploaded exactly as lexicons (2.6), with
+  the same idempotent upload; the built-ins are registered at start-up as service
+  profiles. A version a collection uses cannot be deleted.
 
 ### 7.3 Metadata and filters
 

@@ -7,6 +7,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from pg_retrieve import registry
 from pg_retrieve.api.deps import CallerDep, ConnDep, Service, ServiceDep, audit_denied
 from pg_retrieve.api.errors import ApiError, forbidden, not_found
 from pg_retrieve.auth import store
@@ -18,6 +19,7 @@ from pg_retrieve.auth.model import (
     valid_collection_name,
     valid_pattern,
 )
+from pg_retrieve.documents import store as documents_store
 
 router = APIRouter()
 
@@ -117,12 +119,17 @@ async def revoke_token(token_id: int, who: CallerDep, conn: ConnDep) -> Response
     return Response(status_code=204)
 
 
+def registry_error(exc: registry.RegistryError) -> ApiError:
+    return ApiError(exc.status, exc.error, exc.message, exc.detail)
+
+
 # collections --------------------------------------------------------------------------
 
 
 class CollectionRequest(Body):
     name: str = Field(max_length=200)
     description: str = ""
+    profile: str = "generic@latest"
 
     @field_validator("name")
     @classmethod
@@ -139,6 +146,7 @@ def _collection_out(c: store.Collection, role: Role) -> dict[str, Any]:
     return {
         "name": c.name,
         "description": c.description,
+        "profile": c.profile,
         "role": str(role),
         "created_at": c.created_at,
     }
@@ -171,16 +179,21 @@ async def create_collection(
     if not who.service_admin:
         await audit_denied(svc, who, "collection.create", body.name)
         raise forbidden("creating collections needs a service administrator")
+    try:
+        profile = await registry.resolve(conn, "profiles", None, body.profile)
+    except registry.RegistryError as exc:
+        raise registry_error(exc) from exc
     cur = await conn.execute(
-        "INSERT INTO collections (name, description) VALUES (%s, %s)"
+        "INSERT INTO collections (name, description, profile_id) VALUES (%s, %s, %s)"
         " ON CONFLICT (name) DO NOTHING RETURNING id, name, description, created_at",
-        (body.name, body.description),
+        (body.name, body.description, profile.id),
     )
     row = await cur.fetchone()
     if row is None:
         raise ApiError(409, "exists", f"collection {body.name} exists")
     await store.audit(conn, who.principal_id, "collection.create", "ok", collection=body.name)
-    return _collection_out(store.Collection(*row), Role.ADMIN)
+    cid, cname, cdesc, created = row
+    return _collection_out(store.Collection(cid, cname, cdesc, created, profile.ref), Role.ADMIN)
 
 
 @router.get("/collections/{name:path}/grants")
@@ -228,6 +241,45 @@ async def revoke_on_collection(
 async def get_collection(name: str, who: CallerDep, conn: ConnDep, svc: ServiceDep) -> Any:
     coll, role = await require(svc, conn, who, name, Role.READ, "collection.get")
     return _collection_out(coll, role)
+
+
+class CollectionChange(Body):
+    description: str | None = None
+    profile: str | None = None
+
+
+@router.patch("/collections/{name:path}")
+async def change_collection(
+    name: str, body: CollectionChange, who: CallerDep, conn: ConnDep, svc: ServiceDep
+) -> Any:
+    """Description and profile; a profile change re-derives every document (7.2)."""
+    coll, role = await require(svc, conn, who, name, Role.ADMIN, "collection.change")
+    detail: dict[str, Any] = {}
+    if body.description is not None:
+        await conn.execute(
+            "UPDATE collections SET description = %s WHERE id = %s", (body.description, coll.id)
+        )
+        detail["description"] = True
+    if body.profile is not None:
+        try:
+            profile = await registry.resolve(conn, "profiles", coll.id, body.profile)
+        except registry.RegistryError as exc:
+            raise registry_error(exc) from exc
+        assert profile.body is not None
+        problems = await documents_store.rederive(conn, coll.id, profile.body)
+        if problems:
+            raise ApiError(
+                422, "invalid_profile", "documents do not fit the profile", {"problems": problems}
+            )
+        await conn.execute(
+            "UPDATE collections SET profile_id = %s WHERE id = %s", (profile.id, coll.id)
+        )
+        detail["profile"] = profile.ref
+    await store.audit(
+        conn, who.principal_id, "collection.change", "ok", collection=name, detail=detail
+    )
+    visible = await store.visible_collections(conn, who)
+    return _collection_out(visible[name][0], role)
 
 
 @router.delete("/collections/{name:path}", status_code=204)

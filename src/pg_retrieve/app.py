@@ -26,7 +26,9 @@ from psycopg_pool import AsyncConnectionPool, PoolTimeout
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import pg_retrieve
+from pg_retrieve import registry
 from pg_retrieve.api import documents, errors
+from pg_retrieve.api import registry as registry_api
 from pg_retrieve.api.deps import CallerDep, Service, ServiceDep
 from pg_retrieve.api.routes import router
 from pg_retrieve.auth.store import StaticSource
@@ -69,6 +71,10 @@ def create_app(
             open=False,
         )
         await pool.open(wait=False)
+        async with pool.connection() as conn:
+            added = await registry.register_builtins(conn)
+        if added:
+            log.info("built-in profiles registered", extra={"profiles": added})
         app.state.service = Service(config, tel, pool, static)
         log.info("started", extra={"version": pg_retrieve.__version__})
         try:
@@ -88,6 +94,7 @@ def create_app(
     app.add_middleware(TraceMiddleware, tracer=tel.tracer)
     errors.install(app)
     app.include_router(documents.router)  # before the routes ending in {name:path}
+    app.include_router(registry_api.router)
     app.include_router(router)
 
     @app.get("/health")
