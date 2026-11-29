@@ -306,9 +306,11 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
   the INSPIRE record. The service never calls INSPIRE; `pg-retrieve-delphi` passes the
   field through and search returns it with `fields` (`docs/spec.md` 11.3). Check first
   what INSPIRE returns for DELPHI records.
-- **Page markers.** Agree with the delphi-knowledge-base repository on the page marker
-  format (its backlog plans `page_break_placeholder`), or implement the Docling JSON
-  fallback in the ingest.
+- **Page markers.** The core side is decided (`docs/spec.md` 10.7): a `pages` map, with a
+  client-side marker convention. Left: agree the marker (`<!-- page: N -->` or
+  `<!-- page-break -->` as the Docling `page_break_placeholder`) with the
+  delphi-knowledge-base repository, or implement the Docling JSON fallback in
+  `pg-retrieve-delphi` (spec A.3).
 - **References** (v2). Ask the delphi-knowledge-base repository to extract reference lists
   (from INSPIRE or the bibliography sections) and resolve them to identifiers, posted
   as payload links for pg-retrieve-wiki (`docs/spec-knowledge.md` section 5, appendix A.3).
