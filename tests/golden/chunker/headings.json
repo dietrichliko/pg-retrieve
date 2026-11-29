@@ -1,0 +1,124 @@
+{
+ "chunker_version": "1",
+ "length": [
+  {
+   "seq": 0,
+   "span": [
+    24,
+    626
+   ],
+   "part": "text",
+   "path": [
+    "1 Introduction"
+   ],
+   "text": "# 1 Introduction\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n## 1.1 Motivation\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n"
+  },
+  {
+   "seq": 1,
+   "span": [
+    626,
+    1070
+   ],
+   "part": "text",
+   "path": [
+    "1 Introduction",
+    "1.1 Motivation",
+    "A.1 Details"
+   ],
+   "text": "### A.1 Details\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n#### Fourth level\n\nShort text.\n\n##### Fifth\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n###### Sixth\n\nTail.\n\n"
+  },
+  {
+   "seq": 2,
+   "span": [
+    1070,
+    1804
+   ],
+   "part": "text",
+   "path": [
+    "Setext title"
+   ],
+   "text": "Setext title\n============\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\nSetext section\n--------------\n\n```\n# not a heading\n```\n\nIV. Roman numbered\n\n## IV. Results\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n"
+  }
+ ],
+ "section": [
+  {
+   "seq": 0,
+   "span": [
+    24,
+    350
+   ],
+   "part": "text",
+   "path": [
+    "1 Introduction"
+   ],
+   "text": "# 1 Introduction\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n"
+  },
+  {
+   "seq": 1,
+   "span": [
+    350,
+    881
+   ],
+   "part": "text",
+   "path": [
+    "1 Introduction",
+    "1.1 Motivation"
+   ],
+   "text": "## 1.1 Motivation\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n### A.1 Details\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n#### Fourth level\n\nShort text.\n\n"
+  },
+  {
+   "seq": 2,
+   "span": [
+    881,
+    1070
+   ],
+   "part": "text",
+   "path": [
+    "1 Introduction",
+    "1.1 Motivation",
+    "A.1 Details",
+    "Fourth level",
+    "Fifth"
+   ],
+   "text": "##### Fifth\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n###### Sixth\n\nTail.\n\n"
+  },
+  {
+   "seq": 3,
+   "span": [
+    1070,
+    1303
+   ],
+   "part": "text",
+   "path": [
+    "Setext title"
+   ],
+   "text": "Setext title\n============\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n"
+  },
+  {
+   "seq": 4,
+   "span": [
+    1303,
+    1379
+   ],
+   "part": "text",
+   "path": [
+    "Setext title",
+    "Setext section"
+   ],
+   "text": "Setext section\n--------------\n\n```\n# not a heading\n```\n\nIV. Roman numbered\n\n"
+  },
+  {
+   "seq": 5,
+   "span": [
+    1379,
+    1804
+   ],
+   "part": "text",
+   "path": [
+    "Setext title",
+    "IV. Results"
+   ],
+   "text": "## IV. Results\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n"
+  }
+ ]
+}

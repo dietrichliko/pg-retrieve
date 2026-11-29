@@ -1,0 +1,31 @@
+{
+ "chunker_version": "1",
+ "length": [
+  {
+   "seq": 0,
+   "span": [
+    0,
+    430
+   ],
+   "part": "text",
+   "path": [
+    "Figures"
+   ],
+   "text": "# Figures\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n\nFigure 1: The detector. a sketch and detector layout inline.\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n"
+  }
+ ],
+ "section": [
+  {
+   "seq": 0,
+   "span": [
+    0,
+    430
+   ],
+   "part": "text",
+   "path": [
+    "Figures"
+   ],
+   "text": "# Figures\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n\nFigure 1: The detector. a sketch and detector layout inline.\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n"
+  }
+ ]
+}

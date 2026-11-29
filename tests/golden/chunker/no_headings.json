@@ -1,0 +1,47 @@
+{
+ "chunker_version": "1",
+ "length": [
+  {
+   "seq": 0,
+   "span": [
+    0,
+    602
+   ],
+   "part": "text",
+   "path": [],
+   "text": "The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n- first item The measured value agrees with the Standard Model. \n- second item\n  continued line\n- third item\n\n1. numbered\n2. numbered again\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. "
+  },
+  {
+   "seq": 1,
+   "span": [
+    551,
+    865
+   ],
+   "part": "text",
+   "path": [],
+   "text": "The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n---\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n"
+  }
+ ],
+ "section": [
+  {
+   "seq": 0,
+   "span": [
+    0,
+    602
+   ],
+   "part": "text",
+   "path": [],
+   "text": "The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n- first item The measured value agrees with the Standard Model. \n- second item\n  continued line\n- third item\n\n1. numbered\n2. numbered again\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. "
+  },
+  {
+   "seq": 1,
+   "span": [
+    551,
+    865
+   ],
+   "part": "text",
+   "path": [],
+   "text": "The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n---\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n"
+  }
+ ]
+}

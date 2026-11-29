@@ -2182,7 +2182,7 @@ What each leg adds:
    shows that both candidate tokenizers give nearly the same counts, so chunk boundaries
    can be shared between their indexes. The alternative, counting tokens with one fixed
    tokenizer, remains possible if the evaluation finds the varying token count harmful.
-2. **Own scanner or a parser library.** The structure pass is specified as an own
+2. ~~**Own scanner or a parser library.**~~ Own scanner (12.12). The structure pass is specified as an own
    line scanner. markdown-it-py (with the dollar-math plugin) would cover more edge
    cases at the cost of a dependency, whose version would then be part of the chunker
    version.
@@ -2239,6 +2239,30 @@ which were measured on the whole corpus with other definitions; 5.1 is not chang
 **Other.** 95 code blocks, median 218 characters, 7 longer than 4,800 (author lists);
 6,557 display-math lines; 155 of 172 documents in English, the rest French, German,
 Italian and Spanish.
+
+### 12.12 Settled when implementing (2026-11-29)
+
+- **Own scanner** (open point 2): the structure pass is the line scanner of 12.3, with no
+  parser dependency.
+- **Built:** the structure pass, `length` and `section`. `semantic` is refused as an
+  option until it is built; so is `infer_levels`.
+- **Oversized code and math** leave the text flow like large tables: each piece is a
+  chunk of its own, cut at line ends to about `target_chars`, with the opening line
+  repeated in the index text of every piece after the first. Text around the block is
+  chunked as if the block were a cut.
+- **No break point at all** (a run longer than `max_chars` with neither spaces nor line
+  ends, as garbled scans produce): a hard cut at `max_chars`, moved to the end of an
+  atomic block if it would land inside one.
+- **Table quality.** A single digit is data, not a garbled cell; single letters and
+  symbols count as garbled. A broken table inside the text flow is removed from the
+  index text, as a large one is.
+- **Spans and gaps.** A table chunk's span covers its rows only; its header and caption
+  are copied into its text, so consecutive chunks may leave gaps at headers, removed
+  images and broken tables. Everything else is covered.
+- **Golden tests** run each fixture with both strategies at small sizes
+  (`target_chars` 600, `max_chars` 800, `min_chars` 100, `table_inline_max` 300) and
+  store the chunker version with the expected output, so a change of output without a
+  version bump fails.
 
 ## 13. Search pipeline
 
