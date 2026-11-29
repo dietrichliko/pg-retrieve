@@ -7,7 +7,7 @@ import sys
 
 import psycopg
 
-from pg_retrieve.config import ConfigError, load_config
+from pg_retrieve.config import ConfigError, load_config, missing_secrets
 from pg_retrieve.db import migrations
 
 
@@ -23,7 +23,15 @@ def main(argv: list[str] | None = None) -> int:
     mig.add_argument("--dsn", default="", help="libpq connection string; default: environment")
     mig.add_argument("--schema", help="overrides database.schema")
     mig.add_argument("--check", action="store_true", help="only report pending migrations")
+    sub.add_parser(
+        "serve",
+        help="run the HTTP service",
+        description="Runs the service with the configuration of PG_RETRIEVE_CONFIG and the "
+        "PGR_ overrides; the database from the libpq variables.",
+    )
     args = parser.parse_args(argv)
+    if args.command == "serve":
+        return _serve()
 
     try:
         schema = args.schema or load_config().database.schema_
@@ -45,6 +53,30 @@ def main(argv: list[str] | None = None) -> int:
     except (migrations.MigrationError, psycopg.Error) as exc:
         print(f"pg-retrieve migrate: {exc}", file=sys.stderr)
         return 2
+
+
+def _serve() -> int:
+    import uvicorn
+
+    from pg_retrieve.app import create_app
+
+    try:
+        config = load_config()
+    except ConfigError as exc:
+        print(f"pg-retrieve: {exc}", file=sys.stderr)
+        return 2
+    missing = missing_secrets(config)
+    if missing:
+        print(f"pg-retrieve: secrets not set: {', '.join(missing)}", file=sys.stderr)
+        return 2
+    uvicorn.run(
+        create_app(config),
+        host=config.server.host,
+        port=config.server.port,
+        log_config=None,
+        access_log=False,
+    )
+    return 0
 
 
 if __name__ == "__main__":

@@ -6,9 +6,15 @@ license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
 requires-python = ">=3.12"
 dependencies = [
+    "fastapi>=0.115",
+    "opentelemetry-api>=1.30",
+    "opentelemetry-exporter-otlp-proto-http>=1.30",
+    "opentelemetry-sdk>=1.30",
+    "psycopg-pool>=3.2",
     "psycopg[binary]>=3.2",
     "pydantic>=2.10",
     "pyyaml>=6",
+    "uvicorn>=0.32",
 ]
 
 [project.scripts]
@@ -48,6 +54,7 @@ version_files = ["src/pg_retrieve/__init__.py:__version__"]
 [dependency-groups]
 dev = [
     "commitizen>=4.19.3",
+    "httpx>=0.29.0",
     "mypy>=2.4.1",
     "pre-commit>=4.7.0",
     "pytest>=9.2.0",

@@ -374,6 +374,14 @@ class McpConfig(Section):
     max_chars: int = Field(12000, ge=1)
 
 
+class TelemetryConfig(Section):
+    """Section 15; the exporters themselves use the OTEL_* variables."""
+
+    capture_content: bool = False
+    metrics: bool = True
+    logs: bool = False
+
+
 class ExtensionsConfig(Section):
     enabled: list[str] = []
 
@@ -405,6 +413,7 @@ class Config(Section):
     changes: ChangesConfig = ChangesConfig()
     search: SearchConfig = SearchConfig()
     mcp: McpConfig = McpConfig()
+    telemetry: TelemetryConfig = TelemetryConfig()
     extensions: ExtensionsConfig = ExtensionsConfig()
     prompts: dict[str, Prompt] = {}
 

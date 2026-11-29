@@ -1659,7 +1659,7 @@ owns the text of a document, and metadata comes from the same job or through it.
 | | `GET /chunks/{chunk_id}?index=` (11.4) | read |
 | Search | `POST /search` (11.3) | read |
 | Packages | `POST /resolve`, `POST /visible`, `GET /changes` (11.5) | read |
-| Service | `GET /info`, `GET /healthz`, `GET /readyz` | `/info` any; probes none |
+| Service | `GET /info`, `GET /health`, `GET /ready` | `/info` any; probes none |
 | UI | `GET /ui/me` (1.7) | any |
 
 Documents are addressed by `doc_id` or alias (`scheme:value`) wherever 7.4 says so; a
