@@ -46,6 +46,22 @@ package, so that anyone can deploy just the hybrid search:
   never imports it. Design notes: `docs/pg-retrieve-wiki-design-notes.md`. Its draft spec,
   `docs/spec-knowledge.md`, is to be carried over to that repository.
 
+## Phases (decided 2026-11-29)
+
+- **v1: retrieval without taxonomy.** The core, `pg-retrieve-web`, `pg-retrieve-agent`
+  and `pg-retrieve-chat` (the clean split, built from the start).
+  The split also serves the evaluation: it measures answers through the agent's API,
+  never through the UI, as it measures retrieval through the core's API. Deployments:
+  - MBI: a pure RAG chatbot over the institute's papers and web sources, first deployed
+    at CERN for the gateway and local models. Plain metadata and filters only.
+  - DELPHI: the documents plus the existing static wiki of delphi-knowledge-base,
+    ingested as an ordinary collection (`delphi/wiki`) without wiki features.
+- **v2: taxonomy and wiki.** `pg-retrieve-wiki` as a generic package; the DELPHI wiki in a
+  new iteration replaces the static one, and MBI gets its taxonomy. Nothing in the core
+  anticipates v2 beyond the contract of `docs/spec.md` 8.5.
+
+The core comes first: v1 needs it implemented before anything else can be tested.
+
 ## Context
 
 - **Corpus.** 3,277 DELPHI documents (230 MB of Markdown, about 150k chunks of 900
@@ -299,13 +315,15 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
   the INSPIRE record. The service never calls INSPIRE; `pg-retrieve-delphi` passes the
   field through and search returns it with `fields` (`docs/spec.md` 11.3). Check first
   what INSPIRE returns for DELPHI records.
-- **Page markers.** Agree with the delphi-knowledge-base repository on the page marker
-  format (its backlog plans `page_break_placeholder`), or implement the Docling JSON
-  fallback in the ingest.
-- **References.** Ask the delphi-knowledge-base repository to extract reference lists
+- **Page markers.** The core side is decided (`docs/spec.md` 10.7): a `pages` map, with a
+  client-side marker convention. Left: agree the marker (`<!-- page: N -->` or
+  `<!-- page-break -->` as the Docling `page_break_placeholder`) with the
+  delphi-knowledge-base repository, or implement the Docling JSON fallback in
+  `pg-retrieve-delphi` (spec A.3).
+- **References** (v2). Ask the delphi-knowledge-base repository to extract reference lists
   (from INSPIRE or the bibliography sections) and resolve them to identifiers, posted
   as payload links for pg-retrieve-wiki (`docs/spec-knowledge.md` section 5, appendix A.3).
-- **Results and the wiki.** Ask the delphi-knowledge-base repository for a stable
+- **Results and the wiki** (v2). Ask the delphi-knowledge-base repository for a stable
   `variant` on card measurements that share quantity and energy (2,018 of 15,112), and
   to convert wiki pages from copied values to embeds (`![[...]]{.quotes ...}`), checked
   with `/collections/{c}/check` in its CI (`docs/spec-knowledge.md` sections 4, 6,
