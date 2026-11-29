@@ -1305,8 +1305,8 @@ Found in the review of 2026-11-27. Each needs a decision and a place in the spec
 The scenario walk-through behind items 8 to 13 is in `docs/design-review-2026-11-27.md`.
 
 Resolved on 2026-11-28 by sections 9 to 11 and 13: items 1 (10.2), 2 and 3 (11.5), 4
-(10.6), 6 (13.7), 8 (11.3), 9 (11.4) and 10 (10.5); on 2026-11-29 items 5 (8.7), 12 (7.5, 1.4) and 13 (8.7).
-Still open: 7.
+(10.6), 6 (13.7), 8 (11.3), 9 (11.4) and 10 (10.5); on 2026-11-29 items 5 (8.7), 7 (10.7),
+12 (7.5, 1.4) and 13 (8.7). Nothing in this list is open.
 
 ### 8.9 The wiki write path (decided 2026-11-28)
 
