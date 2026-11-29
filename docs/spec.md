@@ -1405,8 +1405,11 @@ ones still answer (10.3). Searches, `get_chunk` and `outline` read through that 
   `public`, where extensions usually live. Packages migrate only their own schemas (8.2).
 - **Files.** Numbered plain SQL files shipped in the package,
   `pg_retrieve/migrations/NNNN_<name>.sql`, applied in order, each in its own
-  transaction. They need no superuser rights. An applied file is never edited; a change
-  is a new file.
+  transaction. They need no superuser rights.
+- **Before the first release** there is no data to keep: `0001_core.sql` is the whole
+  schema and is edited in place, and a database built from an older edit is dropped and
+  recreated (`DROP SCHEMA <schema> CASCADE`, then `migrate`). From the first release on,
+  an applied file is never edited; a change is a new file.
 - **Bookkeeping.** `schema_migrations(version, name, checksum, applied_at)` in the schema.
   A recorded file whose SHA-256 differs from the shipped one is an error, not a re-run.
   A database with a version newer than the code knows is refused, so an old image never

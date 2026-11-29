@@ -210,8 +210,9 @@ package, so that anyone can deploy just the hybrid search:
   disposable PostgreSQL 17 + pgvector in podman and prints it (works with lxplus's
   rootless podman). Never point it at DBOD: the shell's `PG*` variables usually do, which
   is why tests ignore them. Without `PGR_TEST_DSN` database tests are skipped.
-- Schema changes are new numbered files in `src/pg_retrieve/migrations/`; applied files
-  are never edited (spec 9.4). `pg-retrieve migrate [--check]` applies or reports them.
+- Schema: until the first release there is no data to keep, so `0001_core.sql` is edited
+  in place and databases are recreated. After it, changes are new numbered files and
+  applied files are never edited (spec 9.4). `pg-retrieve migrate [--check]`.
 - Releases: `scripts/release.sh [--dry-run] [patch|minor|major|<version>]` on a clean,
   pushed `main`. `cz bump` updates every version location (`pyproject.toml`, `uv.lock`
   and the `version_files` list in `[tool.commitizen]`; add new places there), writes

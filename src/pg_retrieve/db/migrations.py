@@ -132,8 +132,9 @@ def _compare(recorded: dict[int, str], files: list[Migration]) -> Status:
     for version, checksum in recorded.items():
         if by_version[version].checksum != checksum:
             raise MigrationError(
-                f"migration {version:04d} was changed after it was applied; "
-                "applied files must never be edited"
+                f"migration {version:04d} was changed after it was applied. Before the "
+                "first release, drop and recreate the schema; after it, files must "
+                "never be edited (spec 9.4)"
             )
     pending = [mig for mig in files if mig.version not in recorded]
     if pending and recorded and pending[0].version < max(recorded):
