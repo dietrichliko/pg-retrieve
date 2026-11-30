@@ -63,21 +63,65 @@ def effective_options(options: Mapping[str, Any]) -> dict[str, Any]:
     if unknown:
         raise ChunkerError(f"unknown chunker options: {', '.join(unknown)}")
     out = {**DEFAULTS, **options}
-    out["scores"] = {**DEFAULTS["scores"], **dict(options.get("scores", {}))}
+    scores = options.get("scores", {})
+    if not isinstance(scores, Mapping):
+        raise ChunkerError("scores must be a mapping of break kinds to numbers")
+    out["scores"] = {**DEFAULTS["scores"], **scores}
     if set(out["scores"]) != set(DEFAULTS["scores"]):
         raise ChunkerError("scores: unknown break kinds")
-    if out["strategy"] not in STRATEGIES:
+    for kind, value in out["scores"].items():
+        if not _number(value) or value < 0:
+            raise ChunkerError(f"scores.{kind} must be a number >= 0")
+    if not isinstance(out["strategy"], str) or out["strategy"] not in STRATEGIES:
         raise ChunkerError(
             f"strategy {out['strategy']!r} is not available (built: length, section)"
         )
     t, mx, mn = out["target_chars"], out["max_chars"], out["min_chars"]
-    if not (
-        isinstance(t, int) and isinstance(mx, int) and isinstance(mn, int) and 0 < mn <= t <= mx
-    ):
+    if not (_integer(t) and _integer(mx) and _integer(mn) and 0 < mn <= t <= mx):
         raise ChunkerError("sizes must be integers with 0 < min_chars <= target_chars <= max_chars")
-    if not (0 <= out["overlap"] < 0.5 and 0 < out["window"] <= 1):
-        raise ChunkerError("overlap must be in [0, 0.5) and window in (0, 1]")
+    _in_range(out, "overlap", 0, 0.5, upper_open=True)
+    _in_range(out, "window", 0, 1, lower_open=True)
+    _in_range(out, "decay", 0, 1)
+    _in_range(out, "table_max_empty", 0, 1)
+    _in_range(out, "table_max_garbled", 0, 1)
+    if not (_integer(out["pack_level"]) and 1 <= out["pack_level"] <= 6):
+        raise ChunkerError("pack_level must be an integer from 1 to 6")
+    if not (_integer(out["table_inline_max"]) and out["table_inline_max"] >= 0):
+        raise ChunkerError("table_inline_max must be an integer >= 0")
+    abbreviations = out["abbreviations"]
+    if not isinstance(abbreviations, list | tuple) or not all(
+        isinstance(a, str) and a for a in abbreviations
+    ):
+        raise ChunkerError("abbreviations must be a list of non-empty strings")
+    out["abbreviations"] = list(abbreviations)
+    for flag in ("index_headings", "context_header"):
+        if not isinstance(out[flag], bool):
+            raise ChunkerError(f"{flag} must be true or false")
     return out
+
+
+def _integer(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _number(value: Any) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool)
+
+
+def _in_range(
+    opts: dict[str, Any],
+    name: str,
+    lo: float,
+    hi: float,
+    *,
+    lower_open: bool = False,
+    upper_open: bool = False,
+) -> None:
+    v = opts[name]
+    ok = _number(v) and (v > lo if lower_open else v >= lo) and (v < hi if upper_open else v <= hi)
+    if not ok:
+        left, right = "(" if lower_open else "[", ")" if upper_open else "]"
+        raise ChunkerError(f"{name} must be a number in {left}{lo}, {hi}{right}")
 
 
 @dataclass(frozen=True)
