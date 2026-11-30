@@ -299,17 +299,20 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
 (pg-retrieve-wiki decisions go to the pg-retrieve-wiki repository).
 
 - **Embedding model.** Candidates: `embeddinggemma-300m` on the gateway (multilingual,
-  dimension to measure) and Qwen3-Embedding run by us on a T4 at ml.cern.ch.
+  768 dimensions, measured 2026-11-30) and Qwen3-Embedding run by us on a T4 at ml.cern.ch.
   `e5-large-v2` is out (English only, 512 tokens). Measure dimensions with the
   `probe-model-endpoint` skill, then compare gateway and local vectors with the
   compatibility check.
-- **Batch embedding.** CERN plans to enable the gateway's LiteLLM batch API. When it is
-  live, check whether it accepts `/v1/embeddings` lines for the on-premises embedding
+- **Batch embedding.** CERN plans to enable the gateway's LiteLLM batch API; on
+  2026-11-30 the routes existed but uploads failed (no `files_settings`). When CERN
+  announces it, check whether it accepts `/v1/embeddings` lines for the on-premises embedding
   models, with what limits and turnaround, and whether its vectors match the online
   route. If so, it is an alternative to the T4 worker for bulk loads and re-embedding
   (`docs/spec.md` 1.6, `docs/cern-infrastructure.md`).
 - **Reranking.** Test whether the gateway returns `top_logprobs` for a small chat model.
-  Measure latency and cost; the self-hosted cross-encoder is the fallback.
+  Measure latency and cost; the self-hosted cross-encoder is the fallback. The gateway's
+  new `d3` decision model (yes/no and scores with probabilities, `/v1/systemone`, not
+  OpenAI-compatible) is a further candidate; it would need its own rerank backend.
 - **Query expansion.** Compare the prompt backend on a small gateway model with the qmd
   model served on ml.cern.ch. Evaluate HyDE before enabling it.
 - **Chunking.** Evaluate semantic chunking for long chapters against the heading-aware

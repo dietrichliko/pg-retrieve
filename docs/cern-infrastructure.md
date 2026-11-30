@@ -85,7 +85,7 @@ PostgreSQL License, supports PostgreSQL 17 and 18.
 - Metadata filters combined with BM25 ordering are post-filters, not one index scan.
   Works well only when the filter is selective.
 
-## AI gateway (checked 2026-11-16)
+## AI gateway (checked 2026-11-16, models 2026-11-30)
 
 Source: [getting started](https://ml.docs.cern.ch/aigw/gettingstarted/),
 [models](https://ml.docs.cern.ch/aigw/models/).
@@ -98,19 +98,25 @@ Source: [getting started](https://ml.docs.cern.ch/aigw/gettingstarted/),
   team is requested through the SNOW form "ll-gateway-new-team". No rate limits or
   prices are published. Usage dashboard: <https://aigw.cern.ch/ui/usage/>.
 - Data handling is not stated on the page. Only on-premises models may be used for the
-  corpus. Two Vertex AI preview models are external and retire on 2026-11-20.
+  corpus. The two external Vertex AI preview models retired on 2026-11-20 and are no
+  longer listed (2026-11-30).
 
-Models as listed, on-premises unless noted:
+Models on 2026-11-30, from the [models page](https://ml.docs.cern.ch/aigw/models/) and
+`GET /v1/models` with our key. All are on-premises. The page gives the total
+context; `/v1/models` splits it into input and output limits. Embedding dimensions are
+measured with the `probe-model-endpoint` skill.
 
-| Model id | Type | Max message tokens | Notes |
+| Model id | Type | Context (input + output) | Notes |
 |---|---|---|---|
-| `qwen3.8-27b-fp16` | chat, vision | 131,072 | reasoning off by default; rerank candidate |
-| `hf-qwen3-32b-awq` | chat | 16,384 | |
-| `gpt-oss-20b` | chat, reasoning | 32,768 | effort low/medium/high |
-| `gemma-4-12b-it-qat-w4a16-ct` | chat, multimodal | 131,072 | INT4; query-expansion candidate |
-| `glm-5.3-flash-int4` | chat, vision | 1,048,576 | INT4; reasoning high by default |
-| `embeddinggemma-300m` | embedding | 2,048 | dimension not documented |
-| `e5-large-v2` | embedding | 512 | 1024 dimensions |
+| `qwen3.8-27b-fp16` | chat, vision | 131,072 (98,304 + 32,768) | reasoning off by default; rerank candidate; probe: 2.1 s for a one-token score |
+| `qwen3.8-flash-next-int4` | chat, vision, MoE | 262,144 (196,608 + 65,536) | new; INT4; reasoning on by default (`xhigh`), off with `chat_template_kwargs: {"enable_thinking": false}` |
+| `hf-qwen3-32b-awq` | chat | 16,384 (12,288 + 4,096) | |
+| `gpt-oss-20b` | chat, reasoning | 32,768 (24,576 + 8,192) | effort low/medium/high, default medium |
+| `gemma-4-12b-it-qat-w4a16-ct` | chat, multimodal | 131,072 (98,304 + 32,768) | INT4; query-expansion candidate |
+| `glm-5.3-flash-int4` | chat, vision, MoE | 1,048,576 (917,504 + 131,072) | INT4; reasoning high by default |
+| `embeddinggemma-300m` | embedding | 2,048 | **768 dimensions** (measured); 0.9 s for one sentence |
+| `e5-large-v2` | embedding | 512 | 1024 dimensions (measured, as documented) |
+| `d3` | decision | 262,144 input | new; "answers yes/no, choice and score questions about a text, with a probability for each answer", text only, through `/v1/systemone` (not OpenAI-compatible); `/v1/models` gives its mode as `evaluation`. A rerank candidate to evaluate next to logprob scoring |
 | `qwen3-asr-1.7b` | speech to text | 32,768 | not relevant |
 
 Generally available models get six months of deprecation notice, preview models about
@@ -135,10 +141,23 @@ the open question. Use for pg-retrieve: spec 1.6, "Through a batch API".
 Checked 2026-11-30 without a key: `/v1/batches` and `/v1/files` answer 401
 ("No api key passed in"), as `/v1/models` does, while an unknown path answers 404. The
 routes are therefore mounted, which LiteLLM does by default; this says nothing about
-whether batches are configured for any model. Still to check with a key: `GET
-/v1/batches`, then a one-line batch with a `/v1/embeddings` request for
-`embeddinggemma-300m` (a fixed harmless sentence, no corpus text), its turnaround, and a
-comparison of the returned vector with the online route.
+whether batches are configured for any model.
+
+Checked 2026-11-30 with a key: **not usable yet.**
+
+- `GET /v1/batches` and `GET /v1/files` answer 200 with empty lists.
+- `POST /v1/files` (`purpose=batch`, a one-line JSONL with a `/v1/embeddings` request for
+  `embeddinggemma-300m`, fixed test sentence) fails with 500 "files_settings is not set,
+  set it on your config.yaml file": the proxy has no file storage configured.
+- The same upload as a LiteLLM managed file (`target_model_names=embeddinggemma-300m`)
+  fails with 404 from the model's backend, and with the `x-litellm-model` header the
+  backend answers "Cannot POST /openai/v1/files". The serving backend of the embedding
+  model has no Files API, so batches would have to be run by LiteLLM itself.
+- Nothing was stored; the file list stays empty.
+
+To re-check when CERN announces it: the same upload, then `POST /v1/batches` with
+`endpoint: /v1/embeddings`, turnaround, and a comparison of the vector with the online
+route.
 
 ## ml.cern.ch: Kubernetes with GPUs (checked 2026-11-16)
 
