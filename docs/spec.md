@@ -176,6 +176,20 @@ embedding, not insertion.
   background job per document, and the document becomes searchable when its vectors
   are complete. Lexical search works immediately. This is the path for small updates
   from a laptop or a CI job.
+- **Through a batch API (proposed).** Where the configured endpoint offers the OpenAI
+  batch API (`/v1/files`, `/v1/batches`, one `/v1/embeddings` request per JSONL line
+  with `custom_id`), a worker without a GPU can embed a bulk load or a re-embedding
+  there instead of through the online route. It posts the documents with `fill: none`,
+  writes the chunks' document texts with the model's `document_prefix` into batch
+  files (keyed by `custom_id` = document version and `seq`), submits them, and when a
+  batch completes downloads the output and posts the chunks with vectors as above. It
+  is the same model on the same endpoint, so the fingerprint is the same and the server
+  sees an ordinary worker; the compatibility check compares batch and online vectors
+  once. The job (batch ids and which documents they cover) is client state, so the
+  command can stop and resume (`submit`, `status`, `collect`) across a completion
+  window of up to a day; the service stays stateless. No second outbound destination:
+  the batch API is a route of the configured endpoint. Not specified further until an
+  endpoint offering it for embeddings has been checked.
 - **Idempotency.** A document whose content hash and fingerprint already match is
   skipped. Changed documents replace their chunks atomically. The manifest from the
   upstream repository (`md/manifest.jsonl`) is the natural driver: the CLI compares

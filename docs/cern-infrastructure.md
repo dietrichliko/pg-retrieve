@@ -122,6 +122,24 @@ and may differ from the models' public defaults. The gateway is heavily used, so
 small models for expansion and reranking. The Vertex AI models are not to be used. Whether
 task prefixes are added server-side is unknown; assume the client adds them.
 
+**Batch API (planned, reported 2026-11-30, not verified).** CERN intends to enable the
+gateway's batch interface, the LiteLLM proxy's OpenAI-compatible
+[batches](https://docs.litellm.ai/docs/batches) (`/v1/files`, `/v1/batches`,
+`/v1/batches/{id}`, `/v1/files/{id}/content`; JSONL with `custom_id`, `method`, `url`,
+`body`; completion window `24h`). The LiteLLM page shows only `/v1/chat/completions` as
+a batch target and lists OpenAI, Azure, Vertex, Bedrock, Mistral, vLLM and xAI as
+providers, vLLM being run by LiteLLM itself when the server has no Files API. Whether
+the gateway will accept `/v1/embeddings` lines for its on-premises embedding models is
+the open question. Use for pg-retrieve: spec 1.6, "Through a batch API".
+
+Checked 2026-11-30 without a key: `/v1/batches` and `/v1/files` answer 401
+("No api key passed in"), as `/v1/models` does, while an unknown path answers 404. The
+routes are therefore mounted, which LiteLLM does by default; this says nothing about
+whether batches are configured for any model. Still to check with a key: `GET
+/v1/batches`, then a one-line batch with a `/v1/embeddings` request for
+`embeddinggemma-300m` (a fixed harmless sentence, no corpus text), its turnaround, and a
+comparison of the returned vector with the online route.
+
 ## ml.cern.ch: Kubernetes with GPUs (checked 2026-11-16)
 
 Source: [getting started](https://ml.docs.cern.ch/getting-started/),

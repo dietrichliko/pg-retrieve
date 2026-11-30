@@ -303,6 +303,11 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
   `e5-large-v2` is out (English only, 512 tokens). Measure dimensions with the
   `probe-model-endpoint` skill, then compare gateway and local vectors with the
   compatibility check.
+- **Batch embedding.** CERN plans to enable the gateway's LiteLLM batch API. When it is
+  live, check whether it accepts `/v1/embeddings` lines for the on-premises embedding
+  models, with what limits and turnaround, and whether its vectors match the online
+  route. If so, it is an alternative to the T4 worker for bulk loads and re-embedding
+  (`docs/spec.md` 1.6, `docs/cern-infrastructure.md`).
 - **Reranking.** Test whether the gateway returns `top_logprobs` for a small chat model.
   Measure latency and cost; the self-hosted cross-encoder is the fallback.
 - **Query expansion.** Compare the prompt backend on a small gateway model with the qmd
