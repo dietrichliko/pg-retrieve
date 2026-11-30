@@ -309,12 +309,12 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
   models, with what limits and turnaround, and whether its vectors match the online
   route. If so, it is an alternative to the T4 worker for bulk loads and re-embedding
   (`docs/spec.md` 1.6, `docs/cern-infrastructure.md`).
-- **Reranking.** `top_logprobs` works on the gateway for the Gemma and Qwen chat models
-  (checked 2026-11-30, `docs/cern-infrastructure.md`); `gemma-4-12b-it-qat-w4a16-ct` is
-  the first candidate. Left: latency for a full top-k under load and ranking quality in
-  the eval repo; the self-hosted cross-encoder is the fallback. The gateway's
-  new `d3` decision model (yes/no and scores with probabilities, `/v1/systemone`, not
-  OpenAI-compatible) is a further candidate; it would need its own rerank backend.
+- **Reranking.** The reference endpoint returns `top_logprobs` for small chat models, so
+  the `llm` backend scores with probabilities; candidates and measurements are in
+  `docs/cern-infrastructure.md`. Left: latency for a full top-k under load and ranking
+  quality in the eval repo; the self-hosted cross-encoder is the fallback. A decision
+  model with probabilities but a non-OpenAI route, also listed there, would need its own
+  rerank backend.
 - **Query expansion.** Compare the prompt backend on a small gateway model with the qmd
   model served on ml.cern.ch. Evaluate HyDE before enabling it.
 - **Chunking.** Evaluate semantic chunking for long chapters against the heading-aware
