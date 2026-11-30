@@ -104,28 +104,74 @@ def chunk(doc: Document, options: Mapping[str, Any]) -> list[Chunk]:
     headings = [b for b in blocks if b.kind == "heading"]
     regions = _regions(text, blocks, opts)
 
-    spans: list[tuple[int, int, str, str]] = []  # start, end, part, text
     index = {b.start: k for k, b in enumerate(blocks)}
+    # alternating flows and blocks that left the flow: flow, block, flow, ..., flow
+    groups: list[tuple[Block | None, list[Span]]] = []
     seg_start = blocks[0].start
     for block, pieces in regions:
         lead = _leading_headings(blocks, index[block.start], seg_start)
         if lead is not None and pieces:  # a heading belongs to the block below it (12.3)
-            spans += _flow(text, blocks, seg_start, lead, opts)
-            s, e, part, body = pieces[0]
-            pieces = [(lead, e, part, text[lead:s] + body), *pieces[1:]]
+            groups.append((None, _flow(text, blocks, seg_start, lead, opts)))
+            _, e, part, body = pieces[0]
+            pieces = [(lead, e, part, text[lead : block.start] + body), *pieces[1:]]
         else:
-            spans += _flow(text, blocks, seg_start, block.start, opts)
-        spans += pieces
+            groups.append((None, _flow(text, blocks, seg_start, block.start, opts)))
+        groups.append((block, pieces))
         seg_start = block.end
-    spans += _flow(text, blocks, seg_start, len(text), opts)
+    groups.append((None, _flow(text, blocks, seg_start, len(text), opts)))
+    _join_small_neighbours(text, groups, headings, opts)
 
-    spans.sort(key=lambda s: (s[0], s[1]))
+    spans = sorted((s for _, group in groups for s in group), key=lambda s: (s[0], s[1]))
     out: list[Chunk] = []
     for start, end, part, body in spans:
         if not body.strip():
             continue
-        out.append(Chunk(len(out), start, end, part, _heading_path(headings, start), body))  # type: ignore[arg-type]
+        path = _heading_path(headings, _path_position(blocks, index, start))
+        out.append(Chunk(len(out), start, end, part, path, body))  # type: ignore[arg-type]
     return out
+
+
+Span = tuple[int, int, str, str]  # start, end, part, text
+
+
+def _join_small_neighbours(
+    text: str,
+    groups: list[tuple[Block | None, list[Span]]],
+    headings: list[Block],
+    opts: dict[str, Any],
+) -> None:
+    """Text shorter than min_chars next to a block piece joins it, in the same section (12.6)."""
+    mn, mx = opts["min_chars"], opts["max_chars"]
+    for k, (block, pieces) in enumerate(groups):
+        if block is None or not pieces:
+            continue
+        path = _heading_path(headings, block.start)
+        before, after = groups[k - 1][1], groups[k + 1][1]
+        if before:
+            fs, fe, _, fb = before[-1]
+            s, e, part, body = pieces[0]
+            joined = fb + text[fe:s] + body
+            if fe - fs < mn and len(joined) <= mx and _heading_path(headings, fs) == path:
+                before.pop()
+                pieces[0] = (fs, e, part, joined)
+        if after:
+            fs, fe, _, fb = after[0]
+            s, e, part, body = pieces[-1]
+            joined = body + text[e:fs] + fb
+            if fe - fs < mn and len(joined) <= mx and _heading_path(headings, fs) == path:
+                after.pop(0)
+                pieces[-1] = (s, fe, part, joined)
+
+
+def _path_position(blocks: list[Block], index: dict[int, int], start: int) -> int:
+    """Where a chunk's heading path is taken: its start, or the last of the headings it
+    starts with, so a chunk beginning with "## 4" and "### 4.1" is in 4.1 (12.6)."""
+    k = index.get(start)
+    if k is None or blocks[k].kind != "heading":
+        return start
+    while k + 1 < len(blocks) and blocks[k + 1].kind == "heading":
+        k += 1
+    return blocks[k].start
 
 
 def _leading_headings(blocks: list[Block], k: int, seg_start: int) -> int | None:
@@ -139,7 +185,7 @@ def _leading_headings(blocks: list[Block], k: int, seg_start: int) -> int | None
 
 # tables (12.7) ------------------------------------------------------------------------
 
-_CAPTION = re.compile(r"^[ \t]*(?:\*\*|_)?(?:Table|Tab\.|Tabelle)[ \t]*[0-9IVX]", re.IGNORECASE)
+_CAPTION = re.compile(r"^[ \t]*(?:\*\*|_)?(?i:table|tab\.|tabelle)[ \t]*[0-9IVX]")
 
 
 def _cells(line: str) -> list[str]:
@@ -204,21 +250,23 @@ def _regions(
 ) -> list[tuple[Block, list[tuple[int, int, str, str]]]]:
     """Blocks that leave the text flow, with the chunks they become (12.6, 12.7).
 
-    Large tables become table chunks, broken tables nothing, and code or math longer
-    than max_chars pieces of their own, split at line ends.
+    Large tables become table chunks, and code or math longer than max_chars pieces of
+    their own, split at line ends. Broken tables stay in the flow, which drops them
+    from the index text, so headings before them keep their text.
     """
     out = []
     for i, b in enumerate(blocks):
         size = b.end - b.start
         if b.kind == "table":
-            broken = _broken(text, b, opts)
-            if not broken and size <= opts["table_inline_max"]:
-                continue  # stays in the flow as an atomic block
-            pieces = [] if broken else _table_chunks(text, b, _caption(text, blocks, i), opts)
-            out.append((b, pieces))
+            if size <= opts["table_inline_max"] or _broken(text, b, opts):
+                continue  # stays in the flow as an atomic block; a broken one is dropped there
+            out.append((b, _table_chunks(text, b, _caption(text, blocks, i), opts)))
         elif b.kind in ("code", "math") and size > opts["max_chars"]:
             out.append((b, _block_pieces(text, b, opts)))
     return out
+
+
+_ROW_END = re.compile(r"</tr>", re.IGNORECASE)
 
 
 def _units(text: str, lines: list[Any], limit: int) -> list[tuple[int, int]]:
@@ -232,9 +280,9 @@ def _units(text: str, lines: list[Any], limit: int) -> list[tuple[int, int]]:
         a, b = ln.start, ln.stop
         while b - a > limit:
             seg = text[a : a + limit]
-            k = seg.lower().rfind("</tr>")
-            if k > 0:
-                cut = a + k + 5
+            rows = [m.end() for m in _ROW_END.finditer(seg)]
+            if rows and rows[-1] < limit:
+                cut = a + rows[-1]
             else:
                 k = max(seg.rfind(" "), seg.rfind("\t"))
                 cut = a + k + 1 if k > 0 else a + limit
@@ -252,13 +300,22 @@ def _block_pieces(text: str, block: Block, opts: dict[str, Any]) -> list[tuple[i
     pieces: list[tuple[int, int, str, str]] = []
     batch: list[tuple[int, int]] = []
     size = 0
+    batches: list[list[tuple[int, int]]] = []
     for a, b in _units(text, lines, limit):
         if batch and size + (b - a) > opts["target_chars"]:
-            pieces.append(_block_piece(text, batch, block.start, opening))
+            batches.append(batch)
             batch, size = [], 0
         batch.append((a, b))
         size += b - a
-    pieces.append(_block_piece(text, batch, block.start, opening))
+    if batches and size < opts["min_chars"]:  # never a piece that is only the closing fence
+        last = batches[-1]
+        if last[-1][1] - last[0][0] + size <= opts["max_chars"]:
+            batches[-1] = last + batch
+            batch = []
+    if batch:
+        batches.append(batch)
+    for units in batches:
+        pieces.append(_block_piece(text, units, block.start, opening))
     return pieces
 
 
@@ -457,6 +514,19 @@ def _section(
         sections.append((s, h.start, level))
         s, level = h.start, h.level
     sections.append((s, end, level))
+    body = [b.start for b in blocks if b.kind != "heading"]
+
+    def only_heading(sec: tuple[int, int, int]) -> bool:
+        i = bisect.bisect_left(body, sec[0])
+        return not (i < len(body) and body[i] < sec[1])
+
+    merged: list[tuple[int, int, int]] = []
+    for sec in sections:  # a section that is only its heading joins the next one (12.3)
+        if merged and only_heading(merged[-1]):
+            prev = merged.pop()
+            sec = (prev[0], sec[1], prev[2])
+        merged.append(sec)
+    sections = merged
 
     out: list[tuple[int, int]] = []
     pack: tuple[int, int] | None = None

@@ -2124,8 +2124,13 @@ Rules that follow from the model:
   list without punctuation) is split at line ends, then at spaces.
 - **Small pieces.** A last chunk, or a piece left by a cut, shorter than `min_chars` is
   merged into its neighbour in the same section if the result is within `max_chars`.
-- **Heading path.** The heading path of a chunk is the path in force at `char_start`. The
-  outline maps each section to every chunk that overlaps it (4.4).
+  This includes text next to a large table or an oversized code or math block: a
+  shorter run of text directly before or after it, in the same section, joins the
+  block's first or last piece, whose span then starts or ends with that text.
+- **Heading path.** The heading path of a chunk is the path in force at `char_start`, or,
+  when the chunk starts with a run of headings, at the last of them: a chunk that starts
+  with `## 4 Results` and `### 4.1 Cross sections` is in 4.1. The outline maps each
+  section to every chunk that overlaps it (4.4).
 
 ### 12.7 Figures, tables and equations
 
@@ -2277,8 +2282,15 @@ Italian and Spanish.
   a large table or an oversized code or math block start that block's first piece: its
   span begins at the first heading and its text is the headings followed by the piece.
   The text before them is chunked as if the headings were a cut. So no chunk ends with,
-  or consists only of, a heading (12.3). A broken table, which has no pieces, leaves its
-  headings in the flow.
+  or consists only of, a heading (12.3). A broken table of any size stays in the text
+  flow, where it is dropped from the index text, so the headings before it stay with
+  the text after it.
+- **`section` and headings without body (2026-11-30).** A section that holds only its
+  heading (a title directly followed by `## Abstract`) is joined to the next section, so
+  `section` never emits a chunk that is only a heading.
+- **Last piece of an oversized block (2026-11-30).** A last piece shorter than
+  `min_chars` (typically just the closing fence) is joined to the previous piece when the
+  two fit `max_chars`.
 - **Long lines in tables and blocks (2026-11-30).** A row or line longer than the piece
   size (`target_chars` minus the header, at least `min_chars`) is cut further: after the
   last `</tr>`, else after the last space or tab, else at the limit. A one-line HTML

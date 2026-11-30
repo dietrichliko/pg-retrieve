@@ -41,25 +41,13 @@
    "seq": 3,
    "span": [
     752,
-    899
-   ],
-   "part": "text",
-   "path": [
-    "Tables"
-   ],
-   "text": "The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n| name | value |\n|---|---|\n| mass | 91.2 |\n"
-  },
-  {
-   "seq": 4,
-   "span": [
-    953,
     1097
    ],
    "part": "text",
    "path": [
     "Tables"
    ],
-   "text": "<table>\n<tr><td>html</td></tr>\n</table>\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n"
+   "text": "The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n| name | value |\n|---|---|\n| mass | 91.2 |\n\n\n<table>\n<tr><td>html</td></tr>\n</table>\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n"
   }
  ],
  "section": [
@@ -103,25 +91,13 @@
    "seq": 3,
    "span": [
     752,
-    899
-   ],
-   "part": "text",
-   "path": [
-    "Tables"
-   ],
-   "text": "The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n| name | value |\n|---|---|\n| mass | 91.2 |\n"
-  },
-  {
-   "seq": 4,
-   "span": [
-    953,
     1097
    ],
    "part": "text",
    "path": [
     "Tables"
    ],
-   "text": "<table>\n<tr><td>html</td></tr>\n</table>\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n"
+   "text": "The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n| name | value |\n|---|---|\n| mass | 91.2 |\n\n\n<table>\n<tr><td>html</td></tr>\n</table>\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n"
   }
  ]
 }

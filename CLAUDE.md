@@ -299,13 +299,13 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
 (pg-retrieve-wiki decisions go to the pg-retrieve-wiki repository).
 
 - **Embedding model.** Candidates: `embeddinggemma-300m` on the gateway (multilingual,
-  768 dimensions, measured 2026-11-30) and Qwen3-Embedding run by us on a T4 at ml.cern.ch.
+  dimension measured, see `docs/cern-infrastructure.md`) and Qwen3-Embedding run by us on
+  a T4 at ml.cern.ch.
   `e5-large-v2` is out (English only, 512 tokens). Measure dimensions with the
   `probe-model-endpoint` skill, then compare gateway and local vectors with the
   compatibility check.
-- **Batch embedding.** CERN plans to enable the gateway's LiteLLM batch API; on
-  2026-11-30 the routes existed but uploads failed (no `files_settings`). When CERN
-  announces it, check whether it accepts `/v1/embeddings` lines for the on-premises embedding
+- **Batch embedding.** CERN plans to enable the gateway's LiteLLM batch API; it is not
+  usable yet (`docs/cern-infrastructure.md`). When CERN announces it, check whether it accepts `/v1/embeddings` lines for the on-premises embedding
   models, with what limits and turnaround, and whether its vectors match the online
   route. If so, it is an alternative to the T4 worker for bulk loads and re-embedding
   (`docs/spec.md` 1.6, `docs/cern-infrastructure.md`).

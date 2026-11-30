@@ -194,6 +194,7 @@ def test_heading_stays_with_a_large_table(strategy: str) -> None:
     first_table = next(c for c in chunks if c.part == "table")
     assert first_table.text.startswith("## Results\n")
     assert first_table.heading_path == ("A", "Results")
+    assert first_table.text.count("| n | value | note |") == 1, "the header appears once"
 
 
 def test_heading_stays_with_oversized_code() -> None:
@@ -239,3 +240,69 @@ def test_greek_cells_are_not_garbled() -> None:
     text = f"{PARA}\n| channel | value |\n|---|---|\n{rows}\n{PARA}"
     indexed = "".join(c.text for c in inline(text))
     assert "| μμ | 1.2 |" in indexed
+
+
+def test_lowercase_words_are_not_captions() -> None:
+    from pg_retrieve.chunking.markdown import _CAPTION
+
+    assert _CAPTION.match("Table 1: Cross sections.")
+    assert _CAPTION.match("TABLE IV. Results")
+    assert not _CAPTION.match("Table values are given in GeV.")
+    assert not _CAPTION.match("Tabelle vergleicht die Werte.")
+
+
+def test_section_never_emits_a_heading_alone() -> None:
+    text = "# Title\n\n## Abstract\n\nShort abstract.\n\n## Intro\n\nMore text.\n"
+    chunks = inline(text, "section")
+    assert all(c.text.strip() not in ("# Title", "## Abstract", "## Intro") for c in chunks)
+    assert chunks[0].text.startswith("# Title\n\n## Abstract\n\nShort abstract.")
+
+
+@pytest.mark.parametrize("strategy", STRATEGIES)
+def test_heading_before_a_broken_table_keeps_its_text(strategy: str) -> None:
+    text = "# A\n\n## Broken\n\n| ~ | ~ |\n|---|---|\n| ~ | ~ |\n\nText after.\n"
+    chunks = inline(text, strategy)
+    assert not any(c.text.rstrip().endswith("## Broken") for c in chunks)
+    joined = "".join(c.text for c in chunks)
+    assert "Text after." in joined
+    assert "| ~ |" not in joined
+
+
+def test_row_cut_with_case_changing_characters() -> None:
+    from pg_retrieve.chunking.markdown import _units
+    from pg_retrieve.chunking.structure import lines_of
+
+    text = "İİİİİ<td>a</td></tr>" + "b" * 24
+    units = _units(text, lines_of(text, 0), 20)
+    assert units[0] == (0, 20), "the cut is after </tr>, within the limit"
+    assert all(b - a <= 20 for a, b in units)
+
+
+def test_oversized_code_has_no_fence_only_piece() -> None:
+    code = "```\n" + "x = 12345\n" * 119 + "```\n"
+    pieces = [c for c in inline(f"{PARA}\n{code}\n{PARA}") if "```" in c.text]
+    for p in pieces:
+        assert p.text.replace("```", "").strip(), "a piece holds only fences"
+
+
+def test_short_text_joins_the_block_next_to_it() -> None:
+    code = "```\n" + "".join(f"line_{i} = {i}\n" for i in range(120)) + "```\n"
+    for text in (f"Intro.\n\n{code}", f"# A\n\n## Listing\n\n{code}\nAfter.\n"):
+        for strategy in STRATEGIES:
+            chunks = inline(text, strategy)
+            assert all(len(c.text) >= 20 for c in chunks), [c.text for c in chunks]
+    first = inline(f"Intro.\n\n{code}")[0]
+    assert first.text.startswith("Intro.\n\n```\nline_0")
+    assert first.char_start == 0
+
+
+def test_short_text_in_another_section_stays_apart() -> None:
+    code = "```\n" + "".join(f"line_{i} = {i}\n" for i in range(120)) + "```\n"
+    chunks = inline(f"# A\n\nIntro.\n\n# B\n\n{code}")
+    assert chunks[0].text.strip() == "# A\n\nIntro."
+
+
+def test_heading_path_of_stacked_headings() -> None:
+    code = "```\n" + "".join(f"line_{i} = {i}\n" for i in range(120)) + "```\n"
+    chunks = inline(f"# A\n\n## Listing\n\n{code}")
+    assert {c.heading_path for c in chunks} == {("A", "Listing")}
