@@ -24,7 +24,7 @@ from pg_retrieve.chunking.structure import (
 from pg_retrieve.chunking.types import Chunk, ChunkerError, Document
 
 NAME = "markdown"
-VERSION = "1"
+VERSION = "2"
 
 DEFAULTS: dict[str, Any] = {
     "strategy": "length",
@@ -105,9 +105,16 @@ def chunk(doc: Document, options: Mapping[str, Any]) -> list[Chunk]:
     regions = _regions(text, blocks, opts)
 
     spans: list[tuple[int, int, str, str]] = []  # start, end, part, text
+    index = {b.start: k for k, b in enumerate(blocks)}
     seg_start = blocks[0].start
     for block, pieces in regions:
-        spans += _flow(text, blocks, seg_start, block.start, opts)
+        lead = _leading_headings(blocks, index[block.start], seg_start)
+        if lead is not None and pieces:  # a heading belongs to the block below it (12.3)
+            spans += _flow(text, blocks, seg_start, lead, opts)
+            s, e, part, body = pieces[0]
+            pieces = [(lead, e, part, text[lead:s] + body), *pieces[1:]]
+        else:
+            spans += _flow(text, blocks, seg_start, block.start, opts)
         spans += pieces
         seg_start = block.end
     spans += _flow(text, blocks, seg_start, len(text), opts)
@@ -119,6 +126,15 @@ def chunk(doc: Document, options: Mapping[str, Any]) -> list[Chunk]:
             continue
         out.append(Chunk(len(out), start, end, part, _heading_path(headings, start), body))  # type: ignore[arg-type]
     return out
+
+
+def _leading_headings(blocks: list[Block], k: int, seg_start: int) -> int | None:
+    """Where the run of headings directly before block k starts, if there is one."""
+    lead = None
+    while k > 0 and blocks[k - 1].kind == "heading" and blocks[k - 1].start >= seg_start:
+        k -= 1
+        lead = blocks[k].start
+    return lead
 
 
 # tables (12.7) ------------------------------------------------------------------------
@@ -157,11 +173,21 @@ def _broken(text: str, table: Block, opts: dict[str, Any]) -> bool:
     return bool(empty > opts["table_max_empty"] or garbled > opts["table_max_garbled"])
 
 
+# Letters and digits as explicit ranges, so physics notation (Greek letters, superscript
+# digits) and accented text count as content: ASCII, Latin-1 and Latin Extended letters
+# without the multiplication and division signs, Greek, Cyrillic, superscript and
+# subscript digits and letters, and the micro sign.
+_ALNUM = re.compile(
+    "[A-Za-z0-9\u00b2\u00b3\u00b5\u00b9\u00c0-\u00d6\u00d8-\u00f6\u00f8-\u024f"
+    "\u0370-\u03ff\u0400-\u04ff\u2070-\u209f]"
+)
+
+
 def _garbled(cell: str) -> bool:
     """A single letter or symbol, or no letter or digit at all; single digits are data."""
     if len(cell) == 1:
         return not cell.isdigit()
-    return not re.search(r"[A-Za-z0-9]", cell)
+    return not _ALNUM.search(cell)
 
 
 def _caption(text: str, blocks: list[Block], index: int) -> str:
@@ -195,29 +221,53 @@ def _regions(
     return out
 
 
+def _units(text: str, lines: list[Any], limit: int) -> list[tuple[int, int]]:
+    """Line spans, with any line longer than `limit` cut further (12.6 "Long sentences").
+
+    A cut goes after the last `</tr>` (one-line HTML tables), else after the last space
+    or tab, else at the limit.
+    """
+    out: list[tuple[int, int]] = []
+    for ln in lines:
+        a, b = ln.start, ln.stop
+        while b - a > limit:
+            seg = text[a : a + limit]
+            k = seg.lower().rfind("</tr>")
+            if k > 0:
+                cut = a + k + 5
+            else:
+                k = max(seg.rfind(" "), seg.rfind("\t"))
+                cut = a + k + 1 if k > 0 else a + limit
+            out.append((a, cut))
+            a = cut
+        out.append((a, b))
+    return out
+
+
 def _block_pieces(text: str, block: Block, opts: dict[str, Any]) -> list[tuple[int, int, str, str]]:
     """An oversized code or math block at line ends; the opening line starts every piece."""
     lines = lines_of(text[: block.end], block.start)
     opening = lines[0].text + "\n"
+    limit = max(opts["target_chars"] - len(opening), opts["min_chars"])
     pieces: list[tuple[int, int, str, str]] = []
-    first = 0
+    batch: list[tuple[int, int]] = []
     size = 0
-    for k, ln in enumerate(lines):
-        width = ln.stop - ln.start
-        if k > first and size + width > opts["target_chars"]:
-            pieces.append(_block_piece(text, lines, first, k, opening))
-            first, size = k, 0
-        size += width
-    pieces.append(_block_piece(text, lines, first, len(lines), opening))
+    for a, b in _units(text, lines, limit):
+        if batch and size + (b - a) > opts["target_chars"]:
+            pieces.append(_block_piece(text, batch, block.start, opening))
+            batch, size = [], 0
+        batch.append((a, b))
+        size += b - a
+    pieces.append(_block_piece(text, batch, block.start, opening))
     return pieces
 
 
 def _block_piece(
-    text: str, lines: list[Any], first: int, stop: int, opening: str
+    text: str, units: list[tuple[int, int]], block_start: int, opening: str
 ) -> tuple[int, int, str, str]:
-    start, end = lines[first].start, lines[stop - 1].stop
+    start, end = units[0][0], units[-1][1]
     body = text[start:end]
-    return (start, end, "text", body if first == 0 else opening + body)
+    return (start, end, "text", body if start == block_start else opening + body)
 
 
 def _table_chunks(
@@ -232,23 +282,27 @@ def _table_chunks(
             rows = lines[k + 1 :]
             break
     head = "\n".join(([caption] if caption else []) + header)
+    if not rows:  # a header without data rows is still text to index
+        return [(lines[0].start, lines[-1].stop, "table", f"{head}\n")]
+    limit = max(opts["target_chars"] - len(head) - 1, opts["min_chars"])
     pieces: list[tuple[int, int, str, str]] = []
-    batch: list[Any] = []
+    batch: list[tuple[int, int]] = []
     size = len(head)
-    for row in rows:
-        if batch and size + len(row.text) + 1 > opts["target_chars"]:
-            pieces.append(_table_piece(batch, head))
+    for a, b in _units(text, rows, limit):
+        if batch and size + (b - a) > opts["target_chars"]:
+            pieces.append(_table_piece(text, batch, head))
             batch, size = [], len(head)
-        batch.append(row)
-        size += len(row.text) + 1
+        batch.append((a, b))
+        size += b - a
     if batch:
-        pieces.append(_table_piece(batch, head))
+        pieces.append(_table_piece(text, batch, head))
     return pieces
 
 
-def _table_piece(rows: list[Any], head: str) -> tuple[int, int, str, str]:
-    body = "\n".join(r.text for r in rows)
-    return (rows[0].start, rows[-1].stop, "table", f"{head}\n{body}\n" if head else f"{body}\n")
+def _table_piece(text: str, units: list[tuple[int, int]], head: str) -> tuple[int, int, str, str]:
+    start, end = units[0][0], units[-1][1]
+    body = text[start:end].rstrip("\n")
+    return (start, end, "table", f"{head}\n{body}\n" if head else f"{body}\n")
 
 
 # the text flow -------------------------------------------------------------------------

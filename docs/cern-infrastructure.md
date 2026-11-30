@@ -108,11 +108,11 @@ measured with the `probe-model-endpoint` skill.
 
 | Model id | Type | Context (input + output) | Notes |
 |---|---|---|---|
-| `qwen3.8-27b-fp16` | chat, vision | 131,072 (98,304 + 32,768) | reasoning off by default; rerank candidate; probe: 2.1 s for a one-token score |
-| `qwen3.8-flash-next-int4` | chat, vision, MoE | 262,144 (196,608 + 65,536) | new; INT4; reasoning on by default (`xhigh`), off with `chat_template_kwargs: {"enable_thinking": false}` |
+| `qwen3.8-27b-fp16` | chat, vision | 131,072 (98,304 + 32,768) | reasoning off by default; logprob rerank works but is slower than the two candidates below; probe: 2.1 s for a one-token score |
+| `qwen3.8-flash-next-int4` | chat, vision, MoE | 262,144 (196,608 + 65,536) | new; INT4; second rerank candidate; reasoning on by default (`xhigh`), off with `chat_template_kwargs: {"enable_thinking": false}` |
 | `hf-qwen3-32b-awq` | chat | 16,384 (12,288 + 4,096) | |
 | `gpt-oss-20b` | chat, reasoning | 32,768 (24,576 + 8,192) | effort low/medium/high, default medium |
-| `gemma-4-12b-it-qat-w4a16-ct` | chat, multimodal | 131,072 (98,304 + 32,768) | INT4; query-expansion candidate |
+| `gemma-4-12b-it-qat-w4a16-ct` | chat, multimodal | 131,072 (98,304 + 32,768) | INT4; first rerank candidate (`top_logprobs`, fastest); query-expansion candidate |
 | `glm-5.3-flash-int4` | chat, vision, MoE | 1,048,576 (917,504 + 131,072) | INT4; reasoning high by default |
 | `embeddinggemma-300m` | embedding | 2,048 | **768 dimensions** (measured); 0.9 s for one sentence |
 | `e5-large-v2` | embedding | 512 | 1024 dimensions (measured, as documented) |

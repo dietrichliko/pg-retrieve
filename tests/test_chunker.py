@@ -162,3 +162,80 @@ def test_bad_options(options: dict[str, Any]) -> None:
 def test_deterministic() -> None:
     doc = document("tables.md")
     assert run(doc, "length") == run(doc, "length")
+
+
+# regressions -------------------------------------------------------------------------
+
+
+def inline(text: str, strategy: str = "length") -> list[Chunk]:
+    return run(Document(text, "t", 0), strategy)
+
+
+PARA = "Some words of text here. " * 28 + "\n"  # about 700 characters
+
+
+def test_fence_in_a_list_item_with_a_blank_line() -> None:
+    text = "- item\n  ```python\n  x = 1\n\n  y = 2\n  ```\n\nAfter text.\n\n# Next\n\nMore text.\n"
+    blocks = scan(text, 0)
+    assert [b.kind for b in blocks] == ["list_item", "code", "paragraph", "heading", "paragraph"]
+    code = blocks[1]
+    assert text[code.start : code.end] == "  ```python\n  x = 1\n\n  y = 2\n  ```\n"
+    assert blocks[3].title == "Next"
+
+
+@pytest.mark.parametrize("strategy", STRATEGIES)
+def test_heading_stays_with_a_large_table(strategy: str) -> None:
+    rows = "".join(f"| {i} | value {i}.5 | note {i} |\n" for i in range(40))
+    text = f"# A\n\n{PARA}\n## Results\n\n| n | value | note |\n|---|---|---|\n{rows}\n{PARA}"
+    chunks = inline(text, strategy)
+    for c in chunks:
+        assert c.text.strip() != "## Results", "a chunk holds only the heading"
+        assert not c.text.rstrip().endswith("## Results"), "a chunk ends with the heading"
+    first_table = next(c for c in chunks if c.part == "table")
+    assert first_table.text.startswith("## Results\n")
+    assert first_table.heading_path == ("A", "Results")
+
+
+def test_heading_stays_with_oversized_code() -> None:
+    code = "```\n" + "".join(f"line_{i} = {i}\n" for i in range(120)) + "```\n"
+    text = f"# A\n\n{PARA}\n## Listing\n\n{code}\n{PARA}"
+    chunks = inline(text)
+    assert not any(c.text.rstrip().endswith("## Listing") for c in chunks)
+    assert any(c.text.startswith("## Listing\n") and "line_0" in c.text for c in chunks)
+
+
+def test_one_line_html_table_is_split() -> None:
+    row = "<tr><td>value 1.2</td><td>x 3.4</td></tr>"
+    text = f"{PARA}\n<table>{row * 80}</table>\n\n{PARA}"
+    tables = [c for c in inline(text) if c.part == "table"]
+    assert len(tables) > 1
+    for t in tables:
+        assert len(t.text) <= SMALL["max_chars"]
+    assert all(t.text.rstrip().endswith(("</tr>", "</table>")) for t in tables)
+    assert "".join(text[t.char_start : t.char_end] for t in tables).strip() == (
+        f"<table>{row * 80}</table>"
+    )
+
+
+def test_long_line_in_oversized_code_is_split() -> None:
+    code = "```\n" + "word " * 400 + "\n```\n"
+    pieces = [c for c in inline(f"{PARA}\n{code}\n{PARA}") if "word" in c.text]
+    assert len(pieces) > 1
+    assert all(len(p.text) <= SMALL["max_chars"] for p in pieces)
+
+
+def test_table_with_header_only_is_indexed() -> None:
+    cols = range(30)
+    header = "| " + " | ".join(f"column name {i}" for i in cols) + " |\n"
+    delim = "|" + "---|" * len(cols) + "\n"
+    text = f"{PARA}\n{header}{delim}\n{PARA}"
+    tables = [c for c in inline(text) if c.part == "table"]
+    assert len(tables) == 1
+    assert "column name 29" in tables[0].text
+
+
+def test_greek_cells_are_not_garbled() -> None:
+    rows = "| μμ | 1.2 |\n| ττ | 2.3 |\n| γγ | 4.4 |\n| ηη | 5.0 |\n| χ² | 3.4 |\n"
+    text = f"{PARA}\n| channel | value |\n|---|---|\n{rows}\n{PARA}"
+    indexed = "".join(c.text for c in inline(text))
+    assert "| μμ | 1.2 |" in indexed

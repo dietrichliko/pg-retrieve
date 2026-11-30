@@ -13,6 +13,7 @@ from dataclasses import dataclass
 _ATX = re.compile(r"^ {0,3}(#{1,6})[ \t]+(.*?)(?:[ \t]+#+)?[ \t]*$")
 _ATX_EMPTY = re.compile(r"^ {0,3}(#{1,6})[ \t]*$")
 _FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+_INDENTED_FENCE = re.compile(r"^[ \t]+(`{3,}|~{3,})")  # a fence in a list item's continuation
 _SETEXT_1 = re.compile(r"^ {0,3}=+[ \t]*$")
 _SETEXT_2 = re.compile(r"^ {0,3}-+[ \t]*$")
 _RULE = re.compile(r"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$")
@@ -87,6 +88,15 @@ def _starts_block(lines: list[Line], i: int) -> bool:
     )
 
 
+def _fence_end(lines: list[Line], i: int, fence: str) -> int:
+    """The index of the line closing the fence opened at line i, or the last line."""
+    for j in range(i + 1, len(lines)):
+        stripped = lines[j].text.strip()
+        if stripped.startswith(fence[0] * len(fence)) and set(stripped) == {fence[0]}:
+            return j
+    return len(lines) - 1
+
+
 def _table_run_has_delimiter(lines: list[Line], i: int) -> bool:
     j = i
     while j < len(lines) and _TABLE_LINE.match(lines[j].text):
@@ -109,14 +119,7 @@ def scan(text: str, body_start: int) -> list[Block]:
             i += 1
             continue
         if m := _FENCE.match(t):
-            fence = m.group(1)
-            j = i + 1
-            while j < n:
-                stripped = lines[j].text.strip()
-                if stripped.startswith(fence[0] * len(fence)) and set(stripped) == {fence[0]}:
-                    break
-                j += 1
-            last = min(j, n - 1)
+            last = _fence_end(lines, i, m.group(1))
             blocks.append(Block("code", line.start, lines[last].stop))
             i = last + 1
             continue
@@ -171,8 +174,14 @@ def scan(text: str, body_start: int) -> list[Block]:
                     lines[j].text.lstrip()
                 ) <= len(t) - len(t.lstrip()):
                     break
+                if _INDENTED_FENCE.match(lines[j].text):
+                    break  # a fenced block in the item is scanned as code, blank lines and all
                 j += 1
             blocks.append(Block("list_item", line.start, lines[j - 1].stop))
+            if j < n and (m := _INDENTED_FENCE.match(lines[j].text)):
+                last = _fence_end(lines, j, m.group(1))
+                blocks.append(Block("code", lines[j].start, lines[last].stop))
+                j = last + 1
             i = j
             continue
         # paragraph, possibly a setext heading

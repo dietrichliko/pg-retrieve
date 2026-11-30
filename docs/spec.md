@@ -2273,6 +2273,23 @@ Italian and Spanish.
 - **Spans and gaps.** A table chunk's span covers its rows only; its header and caption
   are copied into its text, so consecutive chunks may leave gaps at headers, removed
   images and broken tables. Everything else is covered.
+- **Headings before a block that leaves the flow (2026-11-30).** Headings directly before
+  a large table or an oversized code or math block start that block's first piece: its
+  span begins at the first heading and its text is the headings followed by the piece.
+  The text before them is chunked as if the headings were a cut. So no chunk ends with,
+  or consists only of, a heading (12.3). A broken table, which has no pieces, leaves its
+  headings in the flow.
+- **Long lines in tables and blocks (2026-11-30).** A row or line longer than the piece
+  size (`target_chars` minus the header, at least `min_chars`) is cut further: after the
+  last `</tr>`, else after the last space or tab, else at the limit. A one-line HTML
+  table, common in Docling output, is therefore split like a pipe table.
+- **A table with a header and no data rows** becomes one table chunk with its header.
+- **Garbled cells** are those without a letter or digit, where letters are explicit
+  ranges: ASCII, Latin-1 and Latin Extended (without `×` and `÷`), Greek, Cyrillic,
+  superscript and subscript forms, and `µ`. So `μμ`, `γγ` or `χ²` are content, not
+  symbols. A single character other than a digit still counts as garbled.
+- **A fence inside a list item** ends the item; the fenced block, blank lines included,
+  is a code block of its own, and continuation text after it is ordinary paragraphs.
 - **Golden tests** run each fixture with both strategies at small sizes
   (`target_chars` 600, `max_chars` 800, `min_chars` 100, `table_inline_max` 300) and
   store the chunker version with the expected output, so a change of output without a
