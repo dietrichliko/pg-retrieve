@@ -2413,9 +2413,16 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
   and heading path, 12.8) and its text, cut to `search.rerank.max_chars` (default 2,000)
   at a sentence end.
 - **`llm` backend.** A small chat model is asked whether the passage answers the query,
-  with a one-word answer. With `top_logprobs`, the score is `p(yes) / (p(yes) + p(no))`;
-  without, the model is asked for a number from 0 to 10, parsed and divided by 10. The
-  prompt is configuration with a version.
+  with a one-word answer (`max_tokens: 1`, `temperature: 0`). With `top_logprobs`
+  (requested as 5), the score is `p(yes) / (p(yes) + p(no))`, where `p(yes)` is the sum
+  of `exp(logprob)` over the returned tokens that equal `yes` after trimming whitespace
+  and lowercasing (`yes`, `Yes`, ` yes`, `YES`), and `p(no)` likewise. A token absent
+  from the top list counts as 0. If neither appears (a reasoning model emitting a
+  control token first), the candidate cannot be parsed (see Failure). Without
+  `top_logprobs`, the model is asked for a number from 0 to 10, parsed and divided by
+  10. The prompt is configuration with a version. Reasoning must be off for this call;
+  for models where it is on by default, the model entry's `extra_body` turns it off
+  (14).
 - **`cross-encoder` backend.** A local Qwen3-Reranker, scored with its yes/no logits in
   the same way. Never required on the search service.
 - **Calls** run in parallel up to `search.rerank.concurrency` (default 4). Scores are
@@ -2554,6 +2561,8 @@ models:
       model: <chat model>
       max_tokens: 256
       temperature: 0
+      extra_body:                 # merged into every request body, endpoint-specific
+        chat_template_kwargs: {enable_thinking: false}
   local:
     model_dir: /models            # GGUF files for the local backend, workers only
 ```

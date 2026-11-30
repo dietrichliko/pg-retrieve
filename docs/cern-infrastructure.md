@@ -119,6 +119,31 @@ measured with the `probe-model-endpoint` skill.
 | `d3` | decision | 262,144 input | new; "answers yes/no, choice and score questions about a text, with a probability for each answer", text only, through `/v1/systemone` (not OpenAI-compatible); `/v1/models` gives its mode as `evaluation`. A rerank candidate to evaluate next to logprob scoring |
 | `qwen3-asr-1.7b` | speech to text | 32,768 | not relevant |
 
+**`top_logprobs` for yes/no rerank scoring (checked 2026-11-30).** One fixed harmless
+prompt ("does the passage answer the query? yes or no"), `max_tokens: 1`,
+`temperature: 0`, `logprobs: true`, `top_logprobs: 5`,
+`chat_template_kwargs: {"enable_thinking": false}`, one relevant and one irrelevant
+passage:
+
+| Model | Logprobs | Relevant: top tokens | Irrelevant: top tokens | Latency |
+|---|---|---|---|---|
+| `gemma-4-12b-it-qat-w4a16-ct` | yes | `Yes` −0.005, `yes` −5.3 | `no` −0.16, `No` −1.9 | 0.1–0.3 s |
+| `hf-qwen3-32b-awq` | yes | `yes` −0.65, `Yes` −0.74 | `No` −0.23, `no` −1.6 | 0.2–0.9 s |
+| `qwen3.8-27b-fp16` | yes | `yes` −0.28, `Yes` −1.4, `No` −7.8 | `No` −0.26, `no` −1.5, `Yes` −6.3 | 0.1–2.8 s |
+| `qwen3.8-flash-next-int4` | yes | `yes` −0.07, `Yes` −2.7 | `no` −0.03, `No` −3.7 | 0.4–1.1 s |
+| `gpt-oss-20b` | unusable | first token `<\|channel\|>` (harmony format) | | 5.5 s |
+| `glm-5.3-flash-int4` | unusable | first token `</think>` (−0.17); thinking flag ignored | | 0.3 s |
+
+- The gateway returns `top_logprobs` for the Gemma and Qwen models, so the `llm` rerank
+  backend can score with probabilities; no numeric fallback is needed for them.
+- The answer comes in several spellings (`yes`, `Yes`, ` yes`), with the mass often
+  split between them, so they must be summed (spec 13.8). The opposite answer is often
+  outside the top 5; it then counts as 0.
+- `gemma-4-12b-it-qat-w4a16-ct` is the fastest and the most decisive on this pair; it
+  is the first candidate, with `qwen3.8-flash-next-int4` second. Ranking quality is for
+  the evaluation repository.
+- Latencies are single calls from lxplus; the first call to a model is slower.
+
 Generally available models get six months of deprecation notice, preview models about
 two weeks. Store the model name with every embedding set.
 

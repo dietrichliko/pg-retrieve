@@ -309,8 +309,10 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
   models, with what limits and turnaround, and whether its vectors match the online
   route. If so, it is an alternative to the T4 worker for bulk loads and re-embedding
   (`docs/spec.md` 1.6, `docs/cern-infrastructure.md`).
-- **Reranking.** Test whether the gateway returns `top_logprobs` for a small chat model.
-  Measure latency and cost; the self-hosted cross-encoder is the fallback. The gateway's
+- **Reranking.** `top_logprobs` works on the gateway for the Gemma and Qwen chat models
+  (checked 2026-11-30, `docs/cern-infrastructure.md`); `gemma-4-12b-it-qat-w4a16-ct` is
+  the first candidate. Left: latency for a full top-k under load and ranking quality in
+  the eval repo; the self-hosted cross-encoder is the fallback. The gateway's
   new `d3` decision model (yes/no and scores with probabilities, `/v1/systemone`, not
   OpenAI-compatible) is a further candidate; it would need its own rerank backend.
 - **Query expansion.** Compare the prompt backend on a small gateway model with the qmd
