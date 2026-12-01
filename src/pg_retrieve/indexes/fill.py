@@ -247,7 +247,7 @@ def can_call(index: Index, embedders: Mapping[str, Embedder]) -> bool:
     if index.embed_model is None:
         return False
     e = embedders.get(index.embed_model)
-    return e is not None and e.fingerprint == index.fingerprint
+    return e is not None and e.available and e.fingerprint == index.fingerprint
 
 
 # writes (10.2) ---------------------------------------------------------------------------

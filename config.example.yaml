@@ -30,7 +30,7 @@ auth:
 models:
   endpoints:
     gateway:
-      base_url: ${MODEL_BASE_URL}     # CERN: https://aigw.cern.ch/
+      base_url: ${MODEL_BASE_URL}     # with /v1; CERN: https://aigw.cern.ch/v1
       api_key_secret: PGR_MODEL_API_KEY
   embedding:
     gemma:

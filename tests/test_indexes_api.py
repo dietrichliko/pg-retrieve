@@ -76,6 +76,7 @@ class FakeEmbedder:
         self.dimension = 4
         self.batch_size = 2
         self.document_prefix = "doc: "
+        self.available = True
         self.fail = fail
         self.inputs: list[str] = []
 

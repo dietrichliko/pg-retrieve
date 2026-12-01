@@ -18,7 +18,7 @@ from psycopg import AsyncConnection, sql
 from psycopg_pool import AsyncConnectionPool
 
 from pg_retrieve.config import Config
-from pg_retrieve.embedding import Embedder, EmbeddingError
+from pg_retrieve.embedding import Embedder, PermanentEmbeddingError
 from pg_retrieve.indexes import fill
 from pg_retrieve.indexes.store import Index, by_id
 
@@ -26,10 +26,6 @@ log = logging.getLogger("pg_retrieve.queue")
 
 POLL_S = 2.0
 """How long an idle worker waits before looking for work again."""
-
-
-class PermanentEmbeddingError(EmbeddingError):
-    """Model output the server cannot use: no retry helps (10.3)."""
 
 
 @dataclass(frozen=True)
