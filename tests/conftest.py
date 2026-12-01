@@ -72,15 +72,28 @@ def config_overrides() -> dict[str, Any]:
 
 
 @pytest.fixture
-def client(schema: str, test_dsn: str, config_overrides: dict[str, Any]) -> Iterator[TestClient]:
+def embedders() -> dict[str, Any] | None:
+    """Embedders for `client` instead of the configured ones; a test module overrides it."""
+    return None
+
+
+@pytest.fixture
+def client(
+    schema: str,
+    test_dsn: str,
+    config_overrides: dict[str, Any],
+    embedders: dict[str, Any] | None,
+) -> Iterator[TestClient]:
     """The service on a fresh schema; `root` and the group `local:ops` are admins."""
     base: dict[str, Any] = {
         "database": {"schema": schema},
         "auth": {"admins": ["root", "local:ops"]},
+        "ingest": {"embed_concurrency": 0},  # tests drive the queue themselves
     }
     config = Config.model_validate(_merge(base, config_overrides))
     tel = setup_telemetry(config, {})
-    with TestClient(create_app(config, conninfo=test_dsn, telemetry=tel)) as c:
+    app = create_app(config, conninfo=test_dsn, telemetry=tel, embedders=embedders)
+    with TestClient(app) as c:
         yield c
     tel.shutdown()
 

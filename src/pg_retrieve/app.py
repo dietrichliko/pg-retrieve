@@ -26,14 +26,16 @@ from psycopg_pool import AsyncConnectionPool, PoolTimeout
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import pg_retrieve
-from pg_retrieve import registry
-from pg_retrieve.api import documents, errors
+from pg_retrieve import embedding, registry
+from pg_retrieve.api import documents, errors, indexes
 from pg_retrieve.api import registry as registry_api
 from pg_retrieve.api.deps import CallerDep, Service, ServiceDep
 from pg_retrieve.api.routes import router
 from pg_retrieve.auth.store import StaticSource
 from pg_retrieve.config import Config
 from pg_retrieve.db import migrations
+from pg_retrieve.embedding import Embedder
+from pg_retrieve.indexes import queue
 from pg_retrieve.telemetry import Telemetry, setup_logging, setup_telemetry
 
 log = logging.getLogger("pg_retrieve.app")
@@ -51,13 +53,18 @@ def create_app(
     *,
     conninfo: str = "",
     telemetry: Telemetry | None = None,
+    embedders: dict[str, Embedder] | None = None,
 ) -> FastAPI:
-    """Build the application. `conninfo` empty means the libpq variables (14.2)."""
+    """Build the application. `conninfo` empty means the libpq variables (14.2).
+
+    `embedders` replaces the ones built from the configuration (tests).
+    """
     tel = telemetry or setup_telemetry(config)
     missing = [p for p in config.auth.providers if p not in IMPLEMENTED_PROVIDERS]
     if missing:
         raise RuntimeError(f"auth providers not implemented yet: {', '.join(missing)}")
     static = StaticSource.from_config(config.auth)
+    models = embedders if embedders is not None else embedding.build(config)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -75,11 +82,18 @@ def create_app(
             added = await registry.register_builtins(conn)
         if added:
             log.info("built-in profiles registered", extra={"profiles": added})
-        app.state.service = Service(config, tel, pool, static)
+        app.state.service = Service(config, tel, pool, static, models)
+        stop = asyncio.Event()
+        workers = [
+            asyncio.create_task(queue.run(pool, config, models, stop))
+            for _ in range(config.ingest.embed_concurrency)
+        ]
         log.info("started", extra={"version": pg_retrieve.__version__})
         try:
             yield
         finally:
+            stop.set()
+            await asyncio.gather(*workers, return_exceptions=True)
             await pool.close()
             if telemetry is None:
                 tel.shutdown()
@@ -94,6 +108,7 @@ def create_app(
     app.add_middleware(TraceMiddleware, tracer=tel.tracer)
     errors.install(app)
     app.include_router(documents.router)  # before the routes ending in {name:path}
+    app.include_router(indexes.router)
     app.include_router(registry_api.router)
     app.include_router(router)
 

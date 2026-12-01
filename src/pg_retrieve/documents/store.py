@@ -41,7 +41,9 @@ class PutRequest:
 @dataclass
 class PutResult:
     doc_id: str
+    document_id: int
     version: str
+    previous_version: str | None
     metadata_hash: str
     changed: bool
     created: bool
@@ -98,7 +100,9 @@ async def put(
     if req.if_version is not None and req.if_version != current:
         raise DocumentError(409, "version_mismatch", "the document has changed", version=current)
     if existing and existing[1] == version and existing[2] == metadata_hash:
-        return PutResult(doc_id, version, metadata_hash, changed=False, created=False)
+        return PutResult(
+            doc_id, existing[0], version, current, metadata_hash, changed=False, created=False
+        )
 
     parsed = split_frontmatter(text)
     metadata = {**parsed.frontmatter, **(req.metadata or {})}
@@ -172,7 +176,9 @@ async def put(
     )
     return PutResult(
         doc_id,
+        document_id,
         version,
+        current,
         metadata_hash,
         changed=True,
         created=existing is None,

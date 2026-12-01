@@ -265,6 +265,7 @@ class IndexDefaults(Section):
 class IndexConfig(Section):
     defaults: IndexDefaults = IndexDefaults()
     vector_type: Literal["halfvec", "vector"] = "halfvec"
+    chars_per_token_min: float = Field(1.8, gt=0)
 
 
 class Bm25Config(Section):
@@ -286,7 +287,7 @@ class LexiconConfig(Section):
 class IngestConfig(Section):
     max_chars: int = Field(20_000_000, ge=1)
     prune_max_fraction: float = Field(0.2, ge=0, le=1)
-    embed_concurrency: int = Field(4, ge=1)
+    embed_concurrency: int = Field(4, ge=0)
     lease_s: int = Field(600, ge=1)
     retry_base_s: int = Field(30, ge=1)
     max_attempts: int = Field(5, ge=1)
