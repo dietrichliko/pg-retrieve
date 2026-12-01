@@ -176,6 +176,20 @@ embedding, not insertion.
   background job per document, and the document becomes searchable when its vectors
   are complete. Lexical search works immediately. This is the path for small updates
   from a laptop or a CI job.
+- **Through a batch API (proposed).** Where the configured endpoint offers the OpenAI
+  batch API (`/v1/files`, `/v1/batches`, one `/v1/embeddings` request per JSONL line
+  with `custom_id`), a worker without a GPU can embed a bulk load or a re-embedding
+  there instead of through the online route. It posts the documents with `fill: none`,
+  writes the chunks' document texts with the model's `document_prefix` into batch
+  files (keyed by `custom_id` = document version and `seq`), submits them, and when a
+  batch completes downloads the output and posts the chunks with vectors as above. It
+  is the same model on the same endpoint, so the fingerprint is the same and the server
+  sees an ordinary worker; the compatibility check compares batch and online vectors
+  once. The job (batch ids and which documents they cover) is client state, so the
+  command can stop and resume (`submit`, `status`, `collect`) across a completion
+  window of up to a day; the service stays stateless. No second outbound destination:
+  the batch API is a route of the configured endpoint. Not specified further until an
+  endpoint offering it for embeddings has been checked.
 - **Idempotency.** A document whose content hash and fingerprint already match is
   skipped. Changed documents replace their chunks atomically. The manifest from the
   upstream repository (`md/manifest.jsonl`) is the natural driver: the CLI compares
@@ -2110,8 +2124,13 @@ Rules that follow from the model:
   list without punctuation) is split at line ends, then at spaces.
 - **Small pieces.** A last chunk, or a piece left by a cut, shorter than `min_chars` is
   merged into its neighbour in the same section if the result is within `max_chars`.
-- **Heading path.** The heading path of a chunk is the path in force at `char_start`. The
-  outline maps each section to every chunk that overlaps it (4.4).
+  This includes text next to a large table or an oversized code or math block: a
+  shorter run of text directly before or after it, in the same section, joins the
+  block's first or last piece, whose span then starts or ends with that text.
+- **Heading path.** The heading path of a chunk is the path in force at `char_start`, or,
+  when the chunk starts with a run of headings, at the last of them: a chunk that starts
+  with `## 4 Results` and `### 4.1 Cross sections` is in 4.1. The outline maps each
+  section to every chunk that overlaps it (4.4).
 
 ### 12.7 Figures, tables and equations
 
@@ -2182,7 +2201,7 @@ What each leg adds:
    shows that both candidate tokenizers give nearly the same counts, so chunk boundaries
    can be shared between their indexes. The alternative, counting tokens with one fixed
    tokenizer, remains possible if the evaluation finds the varying token count harmful.
-2. **Own scanner or a parser library.** The structure pass is specified as an own
+2. ~~**Own scanner or a parser library.**~~ Own scanner (12.12). The structure pass is specified as an own
    line scanner. markdown-it-py (with the dollar-math plugin) would cover more edge
    cases at the cost of a dependency, whose version would then be part of the chunker
    version.
@@ -2239,6 +2258,54 @@ which were measured on the whole corpus with other definitions; 5.1 is not chang
 **Other.** 95 code blocks, median 218 characters, 7 longer than 4,800 (author lists);
 6,557 display-math lines; 155 of 172 documents in English, the rest French, German,
 Italian and Spanish.
+
+### 12.12 Settled when implementing (2026-11-29)
+
+- **Own scanner** (open point 2): the structure pass is the line scanner of 12.3, with no
+  parser dependency.
+- **Built:** the structure pass, `length` and `section`. `semantic` is refused as an
+  option until it is built; so is `infer_levels`.
+- **Oversized code and math** leave the text flow like large tables: each piece is a
+  chunk of its own, cut at line ends to about `target_chars`, with the opening line
+  repeated in the index text of every piece after the first. Text around the block is
+  chunked as if the block were a cut.
+- **No break point at all** (a run longer than `max_chars` with neither spaces nor line
+  ends, as garbled scans produce): a hard cut at `max_chars`, moved to the end of an
+  atomic block if it would land inside one.
+- **Table quality.** A single digit is data, not a garbled cell; single letters and
+  symbols count as garbled. A broken table inside the text flow is removed from the
+  index text, as a large one is.
+- **Spans and gaps.** A table chunk's span covers its rows only; its header and caption
+  are copied into its text, so consecutive chunks may leave gaps at headers, removed
+  images and broken tables. Everything else is covered.
+- **Headings before a block that leaves the flow (2026-11-30).** Headings directly before
+  a large table or an oversized code or math block start that block's first piece: its
+  span begins at the first heading and its text is the headings followed by the piece.
+  The text before them is chunked as if the headings were a cut. So no chunk ends with,
+  or consists only of, a heading (12.3). A broken table of any size stays in the text
+  flow, where it is dropped from the index text, so the headings before it stay with
+  the text after it.
+- **`section` and headings without body (2026-11-30).** A section that holds only its
+  heading (a title directly followed by `## Abstract`) is joined to the next section, so
+  `section` never emits a chunk that is only a heading.
+- **Last piece of an oversized block (2026-11-30).** A last piece shorter than
+  `min_chars` (typically just the closing fence) is joined to the previous piece when the
+  two fit `max_chars`.
+- **Long lines in tables and blocks (2026-11-30).** A row or line longer than the piece
+  size (`target_chars` minus the header, at least `min_chars`) is cut further: after the
+  last `</tr>`, else after the last space or tab, else at the limit. A one-line HTML
+  table, common in Docling output, is therefore split like a pipe table.
+- **A table with a header and no data rows** becomes one table chunk with its header.
+- **Garbled cells** are those without a letter or digit, where letters are explicit
+  ranges: ASCII, Latin-1 and Latin Extended (without `×` and `÷`), Greek, Cyrillic,
+  superscript and subscript forms, and `µ`. So `μμ`, `γγ` or `χ²` are content, not
+  symbols. A single character other than a digit still counts as garbled.
+- **A fence inside a list item** ends the item; the fenced block, blank lines included,
+  is a code block of its own, and continuation text after it is ordinary paragraphs.
+- **Golden tests** run each fixture with both strategies at small sizes
+  (`target_chars` 600, `max_chars` 800, `min_chars` 100, `table_inline_max` 300) and
+  store the chunker version with the expected output, so a change of output without a
+  version bump fails.
 
 ## 13. Search pipeline
 
@@ -2375,9 +2442,16 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
   and heading path, 12.8) and its text, cut to `search.rerank.max_chars` (default 2,000)
   at a sentence end.
 - **`llm` backend.** A small chat model is asked whether the passage answers the query,
-  with a one-word answer. With `top_logprobs`, the score is `p(yes) / (p(yes) + p(no))`;
-  without, the model is asked for a number from 0 to 10, parsed and divided by 10. The
-  prompt is configuration with a version.
+  with a one-word answer (`max_tokens: 1`, `temperature: 0`). With `top_logprobs`
+  (requested as 5), the score is `p(yes) / (p(yes) + p(no))`, where `p(yes)` is the sum
+  of `exp(logprob)` over the returned tokens that equal `yes` after trimming whitespace
+  and lowercasing (`yes`, `Yes`, ` yes`, `YES`), and `p(no)` likewise. A token absent
+  from the top list counts as 0. If neither appears (a reasoning model emitting a
+  control token first), the candidate cannot be parsed (see Failure). Without
+  `top_logprobs`, the model is asked for a number from 0 to 10, parsed and divided by
+  10. The prompt is configuration with a version. Reasoning must be off for this call;
+  for models where it is on by default, the model entry's `extra_body` turns it off
+  (14).
 - **`cross-encoder` backend.** A local Qwen3-Reranker, scored with its yes/no logits in
   the same way. Never required on the search service.
 - **Calls** run in parallel up to `search.rerank.concurrency` (default 4). Scores are
@@ -2516,6 +2590,8 @@ models:
       model: <chat model>
       max_tokens: 256
       temperature: 0
+      extra_body:                 # merged into every request body, endpoint-specific
+        chat_template_kwargs: {enable_thinking: false}
   local:
     model_dir: /models            # GGUF files for the local backend, workers only
 ```

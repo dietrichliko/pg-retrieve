@@ -1,0 +1,127 @@
+{
+ "chunker_version": "2",
+ "length": [
+  {
+   "seq": 0,
+   "span": [
+    0,
+    164
+   ],
+   "part": "text",
+   "path": [
+    "Code and math"
+   ],
+   "text": "# Code and math\n\nIntro with inline math $x = 1. Y$ and more. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n"
+  },
+  {
+   "seq": 1,
+   "span": [
+    165,
+    753
+   ],
+   "part": "text",
+   "path": [
+    "Code and math"
+   ],
+   "text": "```python\nvalue_0 = compute(0)\nvalue_1 = compute(1)\nvalue_2 = compute(2)\nvalue_3 = compute(3)\nvalue_4 = compute(4)\nvalue_5 = compute(5)\nvalue_6 = compute(6)\nvalue_7 = compute(7)\nvalue_8 = compute(8)\nvalue_9 = compute(9)\nvalue_10 = compute(10)\nvalue_11 = compute(11)\nvalue_12 = compute(12)\nvalue_13 = compute(13)\nvalue_14 = compute(14)\nvalue_15 = compute(15)\nvalue_16 = compute(16)\nvalue_17 = compute(17)\nvalue_18 = compute(18)\nvalue_19 = compute(19)\nvalue_20 = compute(20)\nvalue_21 = compute(21)\nvalue_22 = compute(22)\nvalue_23 = compute(23)\nvalue_24 = compute(24)\nvalue_25 = compute(25)\n"
+  },
+  {
+   "seq": 2,
+   "span": [
+    753,
+    1351
+   ],
+   "part": "text",
+   "path": [
+    "Code and math"
+   ],
+   "text": "```python\nvalue_26 = compute(26)\nvalue_27 = compute(27)\nvalue_28 = compute(28)\nvalue_29 = compute(29)\nvalue_30 = compute(30)\nvalue_31 = compute(31)\nvalue_32 = compute(32)\nvalue_33 = compute(33)\nvalue_34 = compute(34)\nvalue_35 = compute(35)\nvalue_36 = compute(36)\nvalue_37 = compute(37)\nvalue_38 = compute(38)\nvalue_39 = compute(39)\nvalue_40 = compute(40)\nvalue_41 = compute(41)\nvalue_42 = compute(42)\nvalue_43 = compute(43)\nvalue_44 = compute(44)\nvalue_45 = compute(45)\nvalue_46 = compute(46)\nvalue_47 = compute(47)\nvalue_48 = compute(48)\nvalue_49 = compute(49)\nvalue_50 = compute(50)\nvalue_51 = compute(51)\n"
+  },
+  {
+   "seq": 3,
+   "span": [
+    1351,
+    1539
+   ],
+   "part": "text",
+   "path": [
+    "Code and math"
+   ],
+   "text": "```python\nvalue_52 = compute(52)\nvalue_53 = compute(53)\nvalue_54 = compute(54)\nvalue_55 = compute(55)\nvalue_56 = compute(56)\nvalue_57 = compute(57)\nvalue_58 = compute(58)\nvalue_59 = compute(59)\n```\n"
+  },
+  {
+   "seq": 4,
+   "span": [
+    1540,
+    1838
+   ],
+   "part": "text",
+   "path": [
+    "Code and math"
+   ],
+   "text": "$$ E = mc^2 $$\n\n$$\n\\sigma = 1.2\n\\pm 0.1\n$$\n\n\\[\na^2 + b^2 = c^2\n\\]\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n~~~\nshort code\n~~~\n\nEnd.\n"
+  }
+ ],
+ "section": [
+  {
+   "seq": 0,
+   "span": [
+    0,
+    164
+   ],
+   "part": "text",
+   "path": [
+    "Code and math"
+   ],
+   "text": "# Code and math\n\nIntro with inline math $x = 1. Y$ and more. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n"
+  },
+  {
+   "seq": 1,
+   "span": [
+    165,
+    753
+   ],
+   "part": "text",
+   "path": [
+    "Code and math"
+   ],
+   "text": "```python\nvalue_0 = compute(0)\nvalue_1 = compute(1)\nvalue_2 = compute(2)\nvalue_3 = compute(3)\nvalue_4 = compute(4)\nvalue_5 = compute(5)\nvalue_6 = compute(6)\nvalue_7 = compute(7)\nvalue_8 = compute(8)\nvalue_9 = compute(9)\nvalue_10 = compute(10)\nvalue_11 = compute(11)\nvalue_12 = compute(12)\nvalue_13 = compute(13)\nvalue_14 = compute(14)\nvalue_15 = compute(15)\nvalue_16 = compute(16)\nvalue_17 = compute(17)\nvalue_18 = compute(18)\nvalue_19 = compute(19)\nvalue_20 = compute(20)\nvalue_21 = compute(21)\nvalue_22 = compute(22)\nvalue_23 = compute(23)\nvalue_24 = compute(24)\nvalue_25 = compute(25)\n"
+  },
+  {
+   "seq": 2,
+   "span": [
+    753,
+    1351
+   ],
+   "part": "text",
+   "path": [
+    "Code and math"
+   ],
+   "text": "```python\nvalue_26 = compute(26)\nvalue_27 = compute(27)\nvalue_28 = compute(28)\nvalue_29 = compute(29)\nvalue_30 = compute(30)\nvalue_31 = compute(31)\nvalue_32 = compute(32)\nvalue_33 = compute(33)\nvalue_34 = compute(34)\nvalue_35 = compute(35)\nvalue_36 = compute(36)\nvalue_37 = compute(37)\nvalue_38 = compute(38)\nvalue_39 = compute(39)\nvalue_40 = compute(40)\nvalue_41 = compute(41)\nvalue_42 = compute(42)\nvalue_43 = compute(43)\nvalue_44 = compute(44)\nvalue_45 = compute(45)\nvalue_46 = compute(46)\nvalue_47 = compute(47)\nvalue_48 = compute(48)\nvalue_49 = compute(49)\nvalue_50 = compute(50)\nvalue_51 = compute(51)\n"
+  },
+  {
+   "seq": 3,
+   "span": [
+    1351,
+    1539
+   ],
+   "part": "text",
+   "path": [
+    "Code and math"
+   ],
+   "text": "```python\nvalue_52 = compute(52)\nvalue_53 = compute(53)\nvalue_54 = compute(54)\nvalue_55 = compute(55)\nvalue_56 = compute(56)\nvalue_57 = compute(57)\nvalue_58 = compute(58)\nvalue_59 = compute(59)\n```\n"
+  },
+  {
+   "seq": 4,
+   "span": [
+    1540,
+    1838
+   ],
+   "part": "text",
+   "path": [
+    "Code and math"
+   ],
+   "text": "$$ E = mc^2 $$\n\n$$\n\\sigma = 1.2\n\\pm 0.1\n$$\n\n\\[\na^2 + b^2 = c^2\n\\]\n\nThe measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. The measured value agrees with the Standard Model. \n\n~~~\nshort code\n~~~\n\nEnd.\n"
+  }
+ ]
+}

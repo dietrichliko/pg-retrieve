@@ -1,0 +1,159 @@
+{
+ "chunker_version": "2",
+ "length": [
+  {
+   "seq": 0,
+   "span": [
+    0,
+    606
+   ],
+   "part": "text",
+   "path": [
+    "Messung der Zerfallsbreite"
+   ],
+   "text": "# Messung der Zerfallsbreite\n\nDie Messung wurde z.B. mit dem Detektor DELPHI durchgeführt. Sie ergab u.a. eine Übereinstimmung mit der Theorie. # Messung der Zerfallsbreite\n\nDie Messung wurde z.B. mit dem Detektor DELPHI durchgeführt. Sie ergab u.a. eine Übereinstimmung mit der Theorie. # Messung der Zerfallsbreite\n\nDie Messung wurde z.B. mit dem Detektor DELPHI durchgeführt. Sie ergab u.a. eine Übereinstimmung mit der Theorie. # Messung der Zerfallsbreite\n\nDie Messung wurde z.B. mit dem Detektor DELPHI durchgeführt. Sie ergab u.a. eine Übereinstimmung mit der Theorie. # Messung der Zerfallsbreite\n\n"
+  },
+  {
+   "seq": 1,
+   "span": [
+    523,
+    1289
+   ],
+   "part": "text",
+   "path": [
+    "Messung der Zerfallsbreite"
+   ],
+   "text": "Sie ergab u.a. eine Übereinstimmung mit der Theorie. # Messung der Zerfallsbreite\n\nDie Messung wurde z.B. mit dem Detektor DELPHI durchgeführt. Sie ergab u.a. eine Übereinstimmung mit der Theorie. # Messung der Zerfallsbreite\n\nDie Messung wurde z.B. mit dem Detektor DELPHI durchgeführt. Sie ergab u.a. eine Übereinstimmung mit der Theorie. \n\n## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n"
+  }
+ ],
+ "section": [
+  {
+   "seq": 0,
+   "span": [
+    0,
+    606
+   ],
+   "part": "text",
+   "path": [
+    "Messung der Zerfallsbreite"
+   ],
+   "text": "# Messung der Zerfallsbreite\n\nDie Messung wurde z.B. mit dem Detektor DELPHI durchgeführt. Sie ergab u.a. eine Übereinstimmung mit der Theorie. # Messung der Zerfallsbreite\n\nDie Messung wurde z.B. mit dem Detektor DELPHI durchgeführt. Sie ergab u.a. eine Übereinstimmung mit der Theorie. # Messung der Zerfallsbreite\n\nDie Messung wurde z.B. mit dem Detektor DELPHI durchgeführt. Sie ergab u.a. eine Übereinstimmung mit der Theorie. # Messung der Zerfallsbreite\n\nDie Messung wurde z.B. mit dem Detektor DELPHI durchgeführt. Sie ergab u.a. eine Übereinstimmung mit der Theorie. # Messung der Zerfallsbreite\n\n"
+  },
+  {
+   "seq": 1,
+   "span": [
+    523,
+    866
+   ],
+   "part": "text",
+   "path": [
+    "Messung der Zerfallsbreite"
+   ],
+   "text": "Sie ergab u.a. eine Übereinstimmung mit der Theorie. # Messung der Zerfallsbreite\n\nDie Messung wurde z.B. mit dem Detektor DELPHI durchgeführt. Sie ergab u.a. eine Übereinstimmung mit der Theorie. # Messung der Zerfallsbreite\n\nDie Messung wurde z.B. mit dem Detektor DELPHI durchgeführt. Sie ergab u.a. eine Übereinstimmung mit der Theorie. \n\n"
+  },
+  {
+   "seq": 2,
+   "span": [
+    866,
+    919
+   ],
+   "part": "text",
+   "path": [
+    "Messung der Zerfallsbreite",
+    "Ergebnisse"
+   ],
+   "text": "## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n"
+  },
+  {
+   "seq": 3,
+   "span": [
+    919,
+    972
+   ],
+   "part": "text",
+   "path": [
+    "Messung der Zerfallsbreite",
+    "Ergebnisse"
+   ],
+   "text": "## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n"
+  },
+  {
+   "seq": 4,
+   "span": [
+    972,
+    1025
+   ],
+   "part": "text",
+   "path": [
+    "Messung der Zerfallsbreite",
+    "Ergebnisse"
+   ],
+   "text": "## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n"
+  },
+  {
+   "seq": 5,
+   "span": [
+    1025,
+    1078
+   ],
+   "part": "text",
+   "path": [
+    "Messung der Zerfallsbreite",
+    "Ergebnisse"
+   ],
+   "text": "## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n"
+  },
+  {
+   "seq": 6,
+   "span": [
+    1078,
+    1131
+   ],
+   "part": "text",
+   "path": [
+    "Messung der Zerfallsbreite",
+    "Ergebnisse"
+   ],
+   "text": "## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n"
+  },
+  {
+   "seq": 7,
+   "span": [
+    1131,
+    1184
+   ],
+   "part": "text",
+   "path": [
+    "Messung der Zerfallsbreite",
+    "Ergebnisse"
+   ],
+   "text": "## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n"
+  },
+  {
+   "seq": 8,
+   "span": [
+    1184,
+    1237
+   ],
+   "part": "text",
+   "path": [
+    "Messung der Zerfallsbreite",
+    "Ergebnisse"
+   ],
+   "text": "## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n\n"
+  },
+  {
+   "seq": 9,
+   "span": [
+    1237,
+    1289
+   ],
+   "part": "text",
+   "path": [
+    "Messung der Zerfallsbreite",
+    "Ergebnisse"
+   ],
+   "text": "## Ergebnisse\n\nDas Ergebnis ist in Abb. 3 gezeigt. \n"
+  }
+ ]
+}
