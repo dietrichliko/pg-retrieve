@@ -17,15 +17,13 @@ from typing import Any, Literal
 from psycopg import AsyncConnection, sql
 from psycopg.rows import dict_row
 
-from pg_retrieve import chunking
+from pg_retrieve import chunking, lexical
 from pg_retrieve.chunking import Chunk, Document
 from pg_retrieve.client.hashing import canonical_json
 from pg_retrieve.documents.parse import split_frontmatter
 from pg_retrieve.embedding import Embedder
 from pg_retrieve.indexes.store import Index, IndexingError, listing, normaliser_for
 from pg_retrieve.normalising import Normaliser
-
-PROSE_CONFIG = "english"  # 2.4; the symbol part with `simple` comes with `physics`
 
 
 def chunk_id(doc_id: str, version: str, chunker_version: str, seq: int) -> str:
@@ -95,10 +93,9 @@ _INSERT = sql.SQL(
     " %(text)s, %(heading_path)s, %(char_start)s, %(char_end)s, %(line_start)s,"
     " %(line_end)s, %(page_start)s, %(page_end)s, v.tsv,"
     " (SELECT coalesce(sum(array_length(positions, 1)), 0) FROM unnest(v.tsv))"
-    " FROM (SELECT setweight(to_tsvector({cfg}, %(head)s), 'A')"
-    "           || setweight(to_tsvector({cfg}, %(body)s), 'D') AS tsv) v"
+    " FROM (SELECT {tsv} AS tsv) v"
     " ON CONFLICT (index_id, document_id, doc_version, seq) DO NOTHING"
-).format(cfg=sql.Literal(PROSE_CONFIG))
+).format(tsv=lexical.TSV)
 
 
 def chunk_row(index: Index, norm: Normaliser, doc: Doc, pos: Positions, c: Chunk) -> dict[str, Any]:
@@ -106,7 +103,7 @@ def chunk_row(index: Index, norm: Normaliser, doc: Doc, pos: Positions, c: Chunk
     line_start, line_end, page_start, page_end = pos.span(c.char_start, c.char_end)
     head = ""
     if index.chunker_options.get("index_headings", True):
-        head = norm.normalize("\n".join([doc.title, *c.heading_path]))
+        head = "\n".join([doc.title, *c.heading_path])
     return {
         "index_id": index.id,
         "document_id": doc.id,
@@ -122,8 +119,7 @@ def chunk_row(index: Index, norm: Normaliser, doc: Doc, pos: Positions, c: Chunk
         "line_end": line_end,
         "page_start": page_start,
         "page_end": page_end,
-        "head": head,
-        "body": norm.normalize(c.text),
+        **lexical.parts(norm, head, c.text),
     }
 
 

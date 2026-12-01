@@ -252,7 +252,7 @@ def test_create_validation(client: TestClient, writer: str, root: str) -> None:
     assert r.status_code == 403
     cases = {
         "embedding": ("nope", "unknown model"),
-        "normaliser": ("physics", "unknown normaliser"),
+        "normaliser": ("nope", "unknown normaliser"),
         "lexical_backend": ("pg_textsearch", "not available"),
         "lexicon": ("missing@latest", "lexicon"),
         "chunker_options": ({"max_chars": 1}, "chunker"),

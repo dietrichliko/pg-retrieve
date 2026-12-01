@@ -366,6 +366,8 @@ class Normaliser(Protocol):
 
     def normalize(self, text: str) -> str: ...
 
+    def split(self, text: str) -> tuple[str, list[str]]: ...  # prose, symbol tokens
+
 
 class NormaliserFactory(Protocol):
     uses_lexicon: bool
@@ -378,6 +380,9 @@ lexicon version the index names (2.6); it never reads files.
 
 - `normalize` keeps newlines outside math spans, so line-based snippet selection still
   works, and returns lowercase ASCII tokens for symbols with plain words unchanged.
+- `split` returns the same output as `normalize` in two parts: the prose, with each
+  symbol token replaced by a space, and the symbol tokens in order. The backends index
+  the two differently (2.4). `none` returns the text and no symbols.
 - Both lexical backends call it: on the document text before `to_tsvector` or the BM25
   index, and on the lexical query before `to_tsquery` or the BM25 query. Nothing else
   calls it.
@@ -421,14 +426,19 @@ can change the vocabulary without code or a redeploy:
 ```
 
 - The first seven tables are exactly what the sibling repository exports with
-  `delphi-kb-searchnorm export`, so the two stay in step by copying one file.
+  `delphi-kb-searchnorm export`, so the two stay in step by copying one file. The
+  export has no `units`; the code then uses the list built into the original
+  (`TeV GeV MeV keV eV pb fb nb mb mrad rad cm mm ns ps`). `subscripts` is accepted and,
+  as in the original, not used.
 - `aliases` is new. Each value is a list of literal phrases, or regexes written between
   slashes, replaced by the canonical token in both documents and queries. Regexes are
   accepted only in service-wide lexicons (2.6), because a pathological pattern can stall
   the service; collection lexicons use literal phrases. This is where an
   LLM-built lexicon of the long tail goes, and where a different domain adds its own
   vocabulary. Longer phrases are applied first. A phrase is matched case-insensitively on
-  word boundaries.
+  word boundaries, with any run of whitespace between its words. Aliases are applied
+  before the other prose rules, and the canonical token is used as written (no `x`
+  suffix is added).
 - The `version` field inside the file is informative. The normaliser's `version` is
   `physics-<code version>-<lexicon hash>`, where the hash is the first 12 hex digits of
   the SHA-256 of the canonical JSON (sorted keys, no whitespace), so equal content gives
@@ -447,6 +457,16 @@ are added. If that proves too complex, the fallback is to keep the suffix protec
 verify the cases file against Snowball. Custom PostgreSQL dictionaries are not an option:
 they need files in the server's share directory, which a managed service does not expose.
 
+**Implemented (2026-12-02).** The port produces the original's output character for
+character and records the symbol tokens it emitted; `split` treats a word of the output
+as a symbol when it equals one of them, so a plain word that happens to spell a symbol
+token is indexed as one, which costs nothing. A chunk's tsvector is four parts (12.8):
+the heading line's prose (`english`) and symbols (`simple`) with weight A, the body's
+symbols (`simple`) with weight C and its prose (`english`) with weight D. The `x` suffix
+is kept, so tokens equal qmd's and the DELPHI cases file applies unchanged; under
+`simple` it is harmless. The cases pass against PostgreSQL 17's tokeniser, and symbol
+tokens no longer meet their base words (`αs` does not find `α decay`).
+
 ### 2.5 Tests
 
 The cases file format is domain-independent and ships with the normaliser:
@@ -461,7 +481,16 @@ The cases file format is domain-independent and ships with the normaliser:
 `pg-retrieve normaliser check --lexicon <file or name@version> --cases <file>` runs them
 through the service (`POST /lexicons/check`), so the result reflects the server's
 normaliser code and the database tokeniser, and a user validating their own lexicon needs
-no test code. The DELPHI cases file from the sibling repository is the
+no test code. The cases file may also have `"keep": [text, ...]`, texts that must come
+out unchanged.
+
+`POST /lexicons/check` takes `{"lexicon": "name@version" | {...}, "cases": {...},
+"normaliser": "physics", "collection": "<c>"}`: a reference is resolved in
+`collection` first, then service-wide; an inline lexicon is validated as an upload by
+the caller would be (regexes only for service administrators). `same` and `has` run
+in Python and against the database (the tsvector of 6.3, where `has` accepts a word as
+the `english` stemmer stores it and a stopword as absent); `keep` in Python. The answer
+is `{normaliser_version, lexicon, passed, failures}`. The CLI command is not built yet. The DELPHI cases file from the sibling repository is the
 fixture for the `physics` normaliser, and must pass on both backends against the actual
 database tokeniser, not only on the Python output.
 
@@ -530,7 +559,10 @@ The response of an upload and a fetch carries `name`, `version`, `hash`, `scope`
   collection or by the service, and pinned by indexes (decided 2026-11-19). Normaliser
   code stays a plugin in the image.
 - Symbol tokens bypass stemming on both backends rather than relying on suffix
-  protection (2.4), to be confirmed by the cases file on a real database.
+  protection (2.4), to be confirmed by the cases file on a real database. Confirmed for
+  `tsvector` on 2026-12-02; the suffix is kept for compatibility (2.4).
+- The normaliser interface has `split` beside `normalize` (decided 2026-12-02), because
+  the two-part index of 2.4 needs to know which tokens are symbols.
 
 ## 3. Indexes
 
@@ -2319,7 +2351,8 @@ What each leg adds:
 
 - **Lexical leg.** The normaliser (2) runs on `text`, and on the heading path and the
   document title, which are added to the chunk's `tsvector` (6.3) with weight A. The
-  prose and symbol parts of 2.4 keep their own weights, which must not be A. `ts_rank_cd` ranks a match in a heading higher; the BM25 ranker
+  prose and symbol parts of 2.4 keep their own weights, which must not be A: symbols C,
+  prose D. `ts_rank_cd` ranks a match in a heading higher; the BM25 ranker
   (6.4) ignores weights and counts those terms like body text. Whether headings help is
   for the evaluation; the option `index_headings` (default on) turns them off.
 - **Vector leg.** The embedding input is the model's document prefix (from the

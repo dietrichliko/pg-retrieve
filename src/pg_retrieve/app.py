@@ -81,7 +81,7 @@ def create_app(
         async with pool.connection() as conn:
             added = await registry.register_builtins(conn)
         if added:
-            log.info("built-in profiles registered", extra={"profiles": added})
+            log.info("built-ins registered", extra={"registered": added})
         app.state.service = Service(config, tel, pool, static, models)
         stop = asyncio.Event()
         workers = [

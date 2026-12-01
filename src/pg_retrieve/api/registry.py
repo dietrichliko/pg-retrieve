@@ -10,13 +10,15 @@ import json
 from typing import Any
 
 from fastapi import APIRouter, Request, Response
+from pydantic import BaseModel, ConfigDict
 
-from pg_retrieve import registry
+from pg_retrieve import normalising, registry
 from pg_retrieve.api.deps import CallerDep, ConnDep, Service, ServiceDep, audit_denied
 from pg_retrieve.api.errors import ApiError, forbidden, not_found
 from pg_retrieve.api.routes import registry_error, require
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.auth.model import Caller, Role
+from pg_retrieve.normalising import cases
 from pg_retrieve.registry import Kind
 
 router = APIRouter()
@@ -158,6 +160,64 @@ def _add(kind: Kind) -> None:
     ) -> Response:
         coll, _ = await require(svc, conn, who, c, Role.ADMIN, f"{single}.delete")
         return await delete(conn, who, coll.id, name, version, c)
+
+
+# checking a lexicon with a cases file (2.5) -------------------------------------------
+
+
+class CheckBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    lexicon: str | dict[str, Any] | None = None  # name@version, or the lexicon itself
+    cases: dict[str, Any]
+    normaliser: str = "physics"
+    collection: str | None = None  # where a reference is resolved first
+
+
+@router.post("/lexicons/check")
+async def check_lexicon(
+    body: CheckBody, who: CallerDep, conn: ConnDep, svc: ServiceDep
+) -> dict[str, Any]:
+    """Run a cases file through the normaliser and the database tokeniser; stores nothing."""
+    visible = await auth_store.visible_collections(conn, who)
+    if not who.service_admin and not any(r >= Role.ADMIN for _, r in visible.values()):
+        await audit_denied(svc, who, "lexicon.check")
+        raise forbidden("needs admin on a collection")
+    collection_id = None
+    if body.collection is not None:
+        coll, _ = await require(svc, conn, who, body.collection, Role.READ, "lexicon.check")
+        collection_id = coll.id
+    ref = None
+    lexicon: dict[str, Any] | None
+    if isinstance(body.lexicon, str):
+        try:
+            entry = await registry.resolve(conn, "lexicons", collection_id, body.lexicon)
+        except registry.RegistryError as exc:
+            raise registry_error(exc) from exc
+        lexicon, ref = entry.body, entry.ref
+    else:
+        lexicon = body.lexicon
+        if lexicon is not None:
+            if len(json.dumps(lexicon).encode()) > svc.config.lexicon.max_bytes:
+                raise ApiError(413, "too_large", "the lexicon exceeds lexicon.max_bytes")
+            problems = registry.validate_lexicon(lexicon, who.service_admin)
+            if problems:
+                raise ApiError(422, "invalid", "the lexicon was rejected", {"problems": problems})
+    problems = cases.shape_problems(body.cases)
+    if problems:
+        raise ApiError(422, "invalid", "the cases were rejected", {"problems": problems})
+    try:
+        norm = normalising.build(body.normaliser, lexicon)
+    except normalising.NormaliserError as exc:
+        raise ApiError(422, "invalid", str(exc)) from exc
+    failures = cases.python_failures(norm, body.cases)
+    failures += await cases.database_failures(conn, norm, body.cases)
+    return {
+        "normaliser": body.normaliser,
+        "normaliser_version": norm.version,
+        "lexicon": ref,
+        "passed": not failures,
+        "failures": failures,
+    }
 
 
 for _kind in registry.KINDS:

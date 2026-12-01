@@ -15,6 +15,7 @@ from typing import Any, Literal
 from psycopg import AsyncConnection, sql
 from psycopg.types.json import Jsonb
 
+from pg_retrieve import normalising
 from pg_retrieve.client.hashing import canonical_json
 from pg_retrieve.profiles import BUILTIN, FIELD_TYPES
 
@@ -236,6 +237,11 @@ async def upload(
     if not isinstance(body, dict):
         raise RegistryError(422, "invalid", "the body must be a JSON object")
     problems = VALIDATORS[kind](body, collection_id is None)
+    if kind == "lexicons" and not problems:
+        try:  # the normaliser factory must accept it (2.6)
+            normalising.build("physics", body)
+        except normalising.NormaliserError as exc:
+            problems.append(str(exc))
     if problems:
         raise RegistryError(422, "invalid", f"the {kind[:-1]} was rejected", problems=problems)
     digest = content_hash(body)
@@ -310,10 +316,17 @@ async def by_id(conn: AsyncConnection[Any], kind: Kind, entry_id: int) -> Entry 
 
 
 async def register_builtins(conn: AsyncConnection[Any]) -> list[str]:
-    """The shipped service profiles; adds a version only when the content is new."""
+    """The shipped service profiles and the `physics` lexicon (2.6, 7.2).
+
+    Adds a version only when the content is new.
+    """
+    shipped: list[tuple[Kind, str, dict[str, Any]]] = [
+        ("profiles", name, body) for name, body in BUILTIN.items()
+    ]
+    shipped.append(("lexicons", "physics", normalising.shipped("physics-lexicon")))
     added = []
-    for name, body in BUILTIN.items():
-        entry, created = await upload(conn, "profiles", None, name, body, None)
+    for kind, name, body in shipped:
+        entry, created = await upload(conn, kind, None, name, body, None)
         if created:
-            added.append(entry.ref)
+            added.append(f"{kind[:-1]} {entry.ref}")
     return added
