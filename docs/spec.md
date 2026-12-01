@@ -2332,7 +2332,9 @@ What each leg adds:
   line when `context_header` is on, fits the embedding model's `max_input_tokens`, and
   refuses the index otherwise. The default 3,600 characters need 2,000 tokens plus the
   prefix and the context line, which fits EmbeddingGemma's 2,048 with a short prefix. Chunks the endpoint still truncates are counted in the index state
-  as warnings, never silently.
+  as warnings, never silently. An endpoint that reports only the total tokens of a
+  request, as the reference endpoint does (`docs/cern-infrastructure.md`), cannot show
+  truncation per chunk; the count then stays 0, and the creation check is the guard.
 
 ### 12.9 Determinism, tests and what is built
 
@@ -2733,7 +2735,7 @@ Models are declared once, by name, and referred to by name from indexes and stag
 models:
   endpoints:
     gateway:
-      base_url: ${MODEL_BASE_URL}
+      base_url: ${MODEL_BASE_URL}  # the OpenAI base URL, usually ending in /v1
       api_key_secret: PGR_MODEL_API_KEY
       timeout_ms: 30000
       max_concurrency: 8          # requests in flight to this endpoint
@@ -2777,7 +2779,15 @@ models:
   embedding model in use and compares the length with `dimension`. A mismatch makes the
   indexes using that model unavailable for the vector leg and is reported by `/ready`
   and `/info`; lexical search continues.
-- **Endpoint check.** At start-up `GET /v1/models` must list every configured model of
+- **Base URL.** `base_url` is the OpenAI base URL as the OpenAI SDK takes it, version
+  prefix included (usually ending in `/v1`); the client appends `embeddings`, `models`
+  and `chat/completions`. Each endpoint has one HTTP client and at most
+  `max_concurrency` requests in flight, shared by its models. A 429, a 5xx, a timeout
+  or a connection error is retried by the queue (10.3); any other 4xx, a response of
+  the wrong shape, a vector count or dimension that does not match fails at once.
+  Vectors are L2-normalised by the client when `normalise` is true, whatever the
+  endpoint returns.
+- **Endpoint check.** At start-up `GET {base_url}/models` must list every configured model of
   that endpoint; a missing model is reported the same way. An unreachable endpoint is a
   warning, not a failure: the service starts with the affected stages degraded.
 

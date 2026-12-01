@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -88,12 +88,16 @@ def create_app(
             asyncio.create_task(queue.run(pool, config, models, stop))
             for _ in range(config.ingest.embed_concurrency)
         ]
+        checks = asyncio.create_task(_check_models(models))
         log.info("started", extra={"version": pg_retrieve.__version__})
         try:
             yield
         finally:
             stop.set()
-            await asyncio.gather(*workers, return_exceptions=True)
+            checks.cancel()
+            await asyncio.gather(checks, *workers, return_exceptions=True)
+            if embedders is None:
+                await embedding.close(models)
             await pool.close()
             if telemetry is None:
                 tel.shutdown()
@@ -120,11 +124,12 @@ def create_app(
     async def ready(svc: ServiceDep) -> JSONResponse:
         checks = await _ready_checks(svc)
         ok = all(v == "ok" for v in checks.values())
-        return JSONResponse({"status": "ok" if ok else "unavailable", **checks}, 200 if ok else 503)
+        body = {"status": "ok" if ok else "unavailable", **checks, **_models_state(svc)}
+        return JSONResponse(body, 200 if ok else 503)  # models never make it unready (14.7)
 
     @app.get("/info")
     async def info(svc: ServiceDep, _: CallerDep) -> dict[str, Any]:
-        return _info(svc.config)
+        return {**_info(svc.config), "embedders": _embedder_status(svc)}
 
     return app
 
@@ -174,6 +179,40 @@ async def _ready_checks(svc: Service) -> dict[str, str]:
     except migrations.MigrationError:
         current = False
     return {"database": "ok", "migrations": "ok" if current else "behind"}
+
+
+async def _check_models(models: Mapping[str, Embedder]) -> None:
+    """The start-up checks of 14.3, in the background; failures only degrade."""
+    for name, e in models.items():
+        check = getattr(e, "check", None)
+        if check is None:
+            continue
+        await check()
+        status = getattr(e, "status", "ok")
+        if status != "ok":
+            log.warning("embedding model degraded", extra={"model": name, "status": status})
+
+
+def _embedder_status(svc: Service) -> dict[str, Any]:
+    return {
+        name: {
+            "fingerprint": e.fingerprint,
+            "dimension": e.dimension,
+            "available": e.available,
+            "status": getattr(e, "status", "ok"),
+        }
+        for name, e in svc.embedders.items()
+    }
+
+
+def _models_state(svc: Service) -> dict[str, Any]:
+    """`models`: `ok`, or `degraded` with the reasons per model (14.7)."""
+    bad = {
+        n: s["status"]
+        for n, s in _embedder_status(svc).items()
+        if s["status"] not in ("ok", "unchecked")
+    }
+    return {"models": "degraded", "models_detail": bad} if bad else {"models": "ok"}
 
 
 def _info(config: Config) -> dict[str, Any]:

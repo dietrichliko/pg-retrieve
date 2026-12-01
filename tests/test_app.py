@@ -77,7 +77,7 @@ def test_unknown_route_is_not_named_by_its_path(
 def test_ready_after_start(client: TestClient) -> None:
     r = client.get("/ready")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "database": "ok", "migrations": "ok"}
+    assert r.json() == {"status": "ok", "database": "ok", "migrations": "ok", "models": "ok"}
 
 
 def test_ready_reports_a_schema_behind(

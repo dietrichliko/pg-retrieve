@@ -90,7 +90,12 @@ PostgreSQL License, supports PostgreSQL 17 and 18.
 Source: [getting started](https://ml.docs.cern.ch/aigw/gettingstarted/),
 [models](https://ml.docs.cern.ch/aigw/models/).
 
-- Base URL `https://aigw.cern.ch/`, bearer API key from
+- Base URL `https://aigw.cern.ch/`; both `/v1/embeddings` and `/embeddings` answer
+  (checked 2026-12-02), so pg-retrieve's `base_url` is `https://aigw.cern.ch/v1`.
+  `embeddinggemma-300m` returned 768-dimensional vectors with L2 norm 1.0, and `usage`
+  gives only the total `prompt_tokens` of a request, nothing per input, so truncation
+  of a single input cannot be seen.
+- Bearer API key from
   <https://aigw.cern.ch/ui/?page=api-keys>. Pick a team, then "All Team Models".
 - OpenAI-compatible routes: `/v1/models`, `/embeddings`, `/chat/completions`,
   `/audio/transcriptions`. No rerank route.
