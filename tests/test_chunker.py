@@ -152,7 +152,32 @@ def test_version_follows_the_options() -> None:
 
 @pytest.mark.parametrize(
     "options",
-    [{"nope": 1}, {"strategy": "semantic"}, {"min_chars": 5000}, {"overlap": 0.6}],
+    [
+        {"nope": 1},
+        {"strategy": "semantic"},
+        {"strategy": 5},
+        {"min_chars": 5000},
+        {"overlap": 0.6},
+        {"overlap": "0.1"},
+        {"window": 0},
+        {"target_chars": True, "min_chars": True, "max_chars": True},
+        {"target_chars": 3000.0},
+        {"scores": 5},
+        {"scores": {"nope": 1}},
+        {"scores": {"h1": "high"}},
+        {"scores": {"h1": -1}},
+        {"decay": None},
+        {"decay": 1.5},
+        {"pack_level": 0},
+        {"pack_level": "2"},
+        {"table_inline_max": -1},
+        {"table_max_empty": 2},
+        {"table_max_garbled": True},
+        {"abbreviations": "e.g."},
+        {"abbreviations": ["e.g.", ""]},
+        {"index_headings": 1},
+        {"context_header": "yes"},
+    ],
 )
 def test_bad_options(options: dict[str, Any]) -> None:
     with pytest.raises(ChunkerError):
@@ -306,3 +331,15 @@ def test_heading_path_of_stacked_headings() -> None:
     code = "```\n" + "".join(f"line_{i} = {i}\n" for i in range(120)) + "```\n"
     chunks = inline(f"# A\n\n## Listing\n\n{code}")
     assert {c.heading_path for c in chunks} == {("A", "Listing")}
+
+
+def test_valid_options_keep_their_version() -> None:
+    """A tuple and a list of abbreviations are the same options, with one version."""
+    same = {
+        "overlap": 0,
+        "decay": 1,
+        "abbreviations": ("e.g.", "i.e."),
+        "scores": {"h1": 99.5},
+    }
+    as_list = {**same, "abbreviations": ["e.g.", "i.e."]}
+    assert chunker_version("markdown", same) == chunker_version("markdown", as_list)

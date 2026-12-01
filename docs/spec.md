@@ -2288,6 +2288,13 @@ Italian and Spanish.
 - **`section` and headings without body (2026-11-30).** A section that holds only its
   heading (a title directly followed by `## Abstract`) is joined to the next section, so
   `section` never emits a chunk that is only a heading.
+- **Option checks (2026-11-30).** Every option is checked when an index is created, with
+  `ChunkerError` (a 4xx) on failure: sizes, `pack_level` (1 to 6) and `table_inline_max`
+  (≥ 0) are integers and never booleans; `overlap` is in [0, 0.5), `window` in (0, 1],
+  `decay`, `table_max_empty` and `table_max_garbled` in [0, 1]; `scores` is a mapping of
+  the known break kinds to numbers ≥ 0; `abbreviations` is a list of non-empty strings;
+  `index_headings` and `context_header` are booleans. Values are checked, never
+  converted, so the version of options valid before the checks is unchanged.
 - **Last piece of an oversized block (2026-11-30).** A last piece shorter than
   `min_chars` (typically just the closing fence) is joined to the previous piece when the
   two fit `max_chars`.
