@@ -18,6 +18,8 @@ from pg_retrieve.auth import store as auth_store
 from pg_retrieve.auth.model import Role
 from pg_retrieve.documents import store
 from pg_retrieve.documents.store import DocumentError, PutRequest
+from pg_retrieve.indexes import fill
+from pg_retrieve.indexes.store import IndexingError
 
 router = APIRouter()
 
@@ -74,6 +76,17 @@ async def put_document(
         )
     except DocumentError as exc:
         raise _error(exc) from exc
+    try:
+        states = await fill.on_put(
+            conn,
+            svc.embedders,
+            coll.id,
+            result.document_id,
+            result.previous_version != result.version,
+            body.fill,
+        )
+    except IndexingError as exc:
+        raise ApiError(exc.status, exc.error, exc.message, exc.detail) from exc
     return {
         "collection": name,
         "doc_id": result.doc_id,
@@ -82,7 +95,7 @@ async def put_document(
         "changed": result.changed,
         "created": result.created,
         "warnings": result.warnings,
-        "indexes": {},  # filled once indexes exist (10.3)
+        "indexes": states,
     }
 
 

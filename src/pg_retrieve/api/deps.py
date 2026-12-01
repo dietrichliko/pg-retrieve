@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
-from dataclasses import dataclass
+from collections.abc import AsyncIterator, Mapping
+from dataclasses import dataclass, field
 from typing import Annotated, Any
 
 from fastapi import Depends, Request
@@ -15,6 +15,7 @@ from pg_retrieve.api.errors import unauthenticated
 from pg_retrieve.auth import store
 from pg_retrieve.auth.model import Caller
 from pg_retrieve.config import Config
+from pg_retrieve.embedding import Embedder
 from pg_retrieve.telemetry import Telemetry
 
 
@@ -26,6 +27,7 @@ class Service:
     telemetry: Telemetry
     pool: AsyncConnectionPool
     static_groups: store.StaticSource | None
+    embedders: Mapping[str, Embedder] = field(default_factory=dict)
 
 
 def service(request: Request) -> Service:

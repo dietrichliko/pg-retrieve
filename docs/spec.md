@@ -1734,7 +1734,9 @@ do for the current version: chunking it (an index filled with `fill: "server"`, 
 embedding its chunks (a write with `fill: "server"`, or a chunk batch without vectors),
 or both. The server "can call" an index's model when the configuration has an embedding
 model of that name with the `openai` backend and the fingerprint stored in the index
-(14.3); rows of other indexes are never queued.
+(14.3). Chunking needs no model, so a row is always queued for it; a row is queued for
+embedding only when the server can call the model, and otherwise leaves the queue once
+it is `lexical`, to wait for a worker's vectors.
 
 - Every replica runs `ingest.embed_concurrency` workers. A worker claims one row with
   `SELECT ... WHERE queued AND (lease_until IS NULL OR lease_until < now())
@@ -2324,10 +2326,12 @@ What each leg adds:
   fingerprint, CLAUDE.md "Task prompts"), then a context line
   `<title> | <heading path joined by " > ">`, then `text`. The context line is the
   option `context_header` (default on), so an evaluation can compare it.
-- **Model limit.** When an index is created, the server checks that `max_chars` divided by
-  `chars_per_token_min` (default 1.8, the 1st percentile measured in 12.11) plus the
-  context line fits the embedding model's input limit from the fingerprint, and refuses
-  the index otherwise. Chunks the endpoint still truncates are counted in the index state
+- **Model limit.** When an index is created, the server checks that `max_chars` plus the
+  length of the model's `document_prefix`, divided by `index.chars_per_token_min`
+  (default 1.8, the 1st percentile measured in 12.11), plus 32 tokens for the context
+  line when `context_header` is on, fits the embedding model's `max_input_tokens`, and
+  refuses the index otherwise. The default 3,600 characters need 2,000 tokens plus the
+  prefix and the context line, which fits EmbeddingGemma's 2,048 with a short prefix. Chunks the endpoint still truncates are counted in the index state
   as warnings, never silently.
 
 ### 12.9 Determinism, tests and what is built
@@ -2821,6 +2825,7 @@ index:
     lexicon: null                     # e.g. physics@latest
     lexical_backend: auto             # auto, tsvector or pg_textsearch (6.2)
   vector_type: halfvec                # or vector (9.2)
+  chars_per_token_min: 1.8            # for the model-limit check at index creation (12.8)
 
 lexical:
   ranker: ts_rank_cd                  # or bm25 (6.2)
@@ -2831,7 +2836,7 @@ lexicon:
 ingest:
   max_chars: 20000000
   prune_max_fraction: 0.2
-  embed_concurrency: 4                # queue workers per service instance (10.3)
+  embed_concurrency: 4                # queue workers per service instance; 0: none (10.3)
   lease_s: 600                        # how long a queue claim lasts (10.3)
   retry_base_s: 30                    # first retry delay, doubled per attempt (10.3)
   max_attempts: 5                     # then the row is failed (10.3)

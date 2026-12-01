@@ -1,0 +1,447 @@
+"""Chunks, lexical data and per-document state in an index (docs/spec.md 9.2, 9.3, 10).
+
+Every document has one `document_index_state` row per index of its collection. The
+functions here keep that row, the chunks and the served version consistent; callers
+hold the transaction.
+"""
+
+from __future__ import annotations
+
+import bisect
+import hashlib
+import re
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any, Literal
+
+from psycopg import AsyncConnection, sql
+from psycopg.rows import dict_row
+
+from pg_retrieve import chunking
+from pg_retrieve.chunking import Chunk, Document
+from pg_retrieve.client.hashing import canonical_json
+from pg_retrieve.documents.parse import split_frontmatter
+from pg_retrieve.embedding import Embedder
+from pg_retrieve.indexes.store import Index, IndexingError, listing, normaliser_for
+from pg_retrieve.normalising import Normaliser
+
+PROSE_CONFIG = "english"  # 2.4; the symbol part with `simple` comes with `physics`
+
+
+def chunk_id(doc_id: str, version: str, chunker_version: str, seq: int) -> str:
+    """`c` and 20 hex digits of the SHA-256 of `[doc_id, version, chunker_version, seq]`."""
+    body = canonical_json([doc_id, version, chunker_version, seq]).encode()
+    return "c" + hashlib.sha256(body).hexdigest()[:20]
+
+
+class Positions:
+    """Lines and pages of character offsets in one stored text (9.2)."""
+
+    def __init__(self, text: str, pages: Sequence[Mapping[str, int]] | None) -> None:
+        self.newlines = [m.start() for m in re.finditer("\n", text)]
+        self.starts = [p["start"] for p in pages] if pages else []
+        self.pages = [p["page"] for p in pages] if pages else []
+
+    def line(self, offset: int) -> int:
+        return bisect.bisect_left(self.newlines, offset) + 1
+
+    def page(self, offset: int) -> int | None:
+        i = bisect.bisect_right(self.starts, offset) - 1
+        return self.pages[i] if i >= 0 else None
+
+    def span(self, start: int, end: int) -> tuple[int, int, int | None, int | None]:
+        last = max(start, end - 1)
+        p0, p1 = self.page(start), self.page(last)
+        if p0 is None or p1 is None:  # unknown pages are never guessed
+            p0 = p1 = None
+        return self.line(start), self.line(last), p0, p1
+
+
+@dataclass(frozen=True)
+class Doc:
+    id: int
+    doc_id: str
+    collection_id: int
+    version: str
+    title: str
+    text: str
+    pages: list[dict[str, int]] | None
+
+
+async def lock_document(conn: AsyncConnection[Any], document_id: int, share: bool) -> Doc | None:
+    """The current document, locked against concurrent writes (`FOR SHARE`) or not."""
+    lock = " FOR SHARE" if share else ""
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT id, doc_id, collection_id, version, title, text, pages FROM documents"
+            " WHERE id = %s" + lock,
+            (document_id,),
+        )
+        r = await cur.fetchone()
+    if r is None:
+        return None
+    return Doc(
+        r["id"], r["doc_id"], r["collection_id"], r["version"], r["title"], r["text"], r["pages"]
+    )
+
+
+# chunk rows -------------------------------------------------------------------------------
+
+_INSERT = sql.SQL(
+    "INSERT INTO chunks (index_id, document_id, doc_version, seq, chunk_id, part, text,"
+    " heading_path, char_start, char_end, line_start, line_end, page_start, page_end,"
+    " tsv, lex_len)"
+    " SELECT %(index_id)s, %(document_id)s, %(doc_version)s, %(seq)s, %(chunk_id)s, %(part)s,"
+    " %(text)s, %(heading_path)s, %(char_start)s, %(char_end)s, %(line_start)s,"
+    " %(line_end)s, %(page_start)s, %(page_end)s, v.tsv,"
+    " (SELECT coalesce(sum(array_length(positions, 1)), 0) FROM unnest(v.tsv))"
+    " FROM (SELECT setweight(to_tsvector({cfg}, %(head)s), 'A')"
+    "           || setweight(to_tsvector({cfg}, %(body)s), 'D') AS tsv) v"
+    " ON CONFLICT (index_id, document_id, doc_version, seq) DO NOTHING"
+).format(cfg=sql.Literal(PROSE_CONFIG))
+
+
+def chunk_row(index: Index, norm: Normaliser, doc: Doc, pos: Positions, c: Chunk) -> dict[str, Any]:
+    """One chunk with its id, lines, pages and the two lexical parts (12.8)."""
+    line_start, line_end, page_start, page_end = pos.span(c.char_start, c.char_end)
+    head = ""
+    if index.chunker_options.get("index_headings", True):
+        head = norm.normalize("\n".join([doc.title, *c.heading_path]))
+    return {
+        "index_id": index.id,
+        "document_id": doc.id,
+        "doc_version": doc.version,
+        "seq": c.seq,
+        "chunk_id": chunk_id(doc.doc_id, doc.version, index.chunker_version, c.seq),
+        "part": c.part,
+        "text": c.text,
+        "heading_path": list(c.heading_path),
+        "char_start": c.char_start,
+        "char_end": c.char_end,
+        "line_start": line_start,
+        "line_end": line_end,
+        "page_start": page_start,
+        "page_end": page_end,
+        "head": head,
+        "body": norm.normalize(c.text),
+    }
+
+
+async def insert_chunks(conn: AsyncConnection[Any], rows: list[dict[str, Any]]) -> None:
+    if rows:
+        async with conn.cursor() as cur:
+            await cur.executemany(_INSERT, rows)
+
+
+async def chunk_document(conn: AsyncConnection[Any], index: Index, doc: Doc) -> int:
+    """Cut the current version with the index's chunker and store it; returns the count."""
+    norm = await normaliser_for(conn, index)
+    body_start = split_frontmatter(doc.text).body_start
+    chunks = chunking.get(index.chunker).chunk(
+        Document(doc.text, doc.title, body_start), index.chunker_options
+    )
+    pos = Positions(doc.text, doc.pages)
+    await insert_chunks(conn, [chunk_row(index, norm, doc, pos, c) for c in chunks])
+    await conn.execute(
+        "UPDATE document_index_state SET n_chunks = coalesce(n_chunks, %s)"
+        " WHERE document_id = %s AND index_id = %s",
+        (len(chunks), doc.id, index.id),
+    )
+    return len(chunks)
+
+
+# state and the served version (9.3, 10.3) --------------------------------------------------
+
+
+@dataclass(frozen=True)
+class State:
+    version: str | None  # served
+    state: str
+    n_chunks: int | None
+    queued: bool
+
+
+async def lock_state(conn: AsyncConnection[Any], index_id: int, document_id: int) -> State:
+    await conn.execute(
+        "INSERT INTO document_index_state (document_id, index_id, state)"
+        " VALUES (%s, %s, 'pending') ON CONFLICT DO NOTHING",
+        (document_id, index_id),
+    )
+    cur = await conn.execute(
+        "SELECT version, state, n_chunks, queued FROM document_index_state"
+        " WHERE document_id = %s AND index_id = %s FOR UPDATE",
+        (document_id, index_id),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    return State(row[0], row[1], row[2], row[3])
+
+
+async def chunks_present(conn: AsyncConnection[Any], index: Index, doc: Doc) -> tuple[int, int]:
+    """Chunks of the current version, and how many of them have a vector."""
+    if index.embed_dim is None:
+        cur = await conn.execute(
+            "SELECT count(*), 0 FROM chunks"
+            " WHERE index_id = %s AND document_id = %s AND doc_version = %s",
+            (index.id, doc.id, doc.version),
+        )
+    else:
+        cur = await conn.execute(
+            sql.SQL(
+                "SELECT count(*), count(v.chunk_row_id) FROM chunks c"
+                " LEFT JOIN {} v ON v.chunk_row_id = c.id"
+                " WHERE c.index_id = %s AND c.document_id = %s AND c.doc_version = %s"
+            ).format(index.vector_table),
+            (index.id, doc.id, doc.version),
+        )
+    row = await cur.fetchone()
+    assert row is not None
+    return int(row[0]), int(row[1])
+
+
+async def settle(conn: AsyncConnection[Any], index: Index, doc: Doc) -> str:
+    """Recompute the state of the current version and switch the served one (9.3)."""
+    st = await lock_state(conn, index.id, doc.id)
+    present, vectors = await chunks_present(conn, index, doc)
+    if st.n_chunks is None or present < st.n_chunks:
+        new = "pending"
+    elif index.embed_dim is not None and vectors < st.n_chunks:
+        new = "lexical"
+    else:
+        new = "ready"
+    if st.state == "failed" and new != "ready":
+        new = "failed"
+    served = st.version
+    if served is None and new in ("lexical", "ready"):
+        served = doc.version
+    elif served != doc.version and new == "ready":
+        await _supersede(conn, index, doc)
+        served = doc.version
+    await conn.execute(
+        "UPDATE document_index_state SET state = %s, version = %s,"
+        " queued = queued AND %s <> 'ready', updated_at = now()"
+        " WHERE document_id = %s AND index_id = %s",
+        (new, served, new, doc.id, index.id),
+    )
+    return new
+
+
+async def _supersede(conn: AsyncConnection[Any], index: Index, doc: Doc) -> None:
+    """Record the served version's chunks in `chunk_history` and delete them (9.3)."""
+    await conn.execute(
+        "INSERT INTO chunk_history (index_id, chunk_id, collection_id, doc_id, version,"
+        " line_start, line_end)"
+        " SELECT index_id, chunk_id, %s, %s, doc_version, line_start, line_end FROM chunks"
+        " WHERE index_id = %s AND document_id = %s AND doc_version <> %s"
+        " ON CONFLICT (index_id, chunk_id) DO UPDATE SET superseded_at = now()",
+        (doc.collection_id, doc.doc_id, index.id, doc.id, doc.version),
+    )
+    await conn.execute(
+        "DELETE FROM chunks WHERE index_id = %s AND document_id = %s AND doc_version <> %s",
+        (index.id, doc.id, doc.version),
+    )
+
+
+def can_call(index: Index, embedders: Mapping[str, Embedder]) -> bool:
+    """The server can embed for the index: its model, with the stored fingerprint (10.3)."""
+    if index.embed_model is None:
+        return False
+    e = embedders.get(index.embed_model)
+    return e is not None and e.fingerprint == index.fingerprint
+
+
+# writes (10.2) ---------------------------------------------------------------------------
+
+
+async def on_put(
+    conn: AsyncConnection[Any],
+    embedders: Mapping[str, Embedder],
+    collection_id: int,
+    document_id: int,
+    new_version: bool,
+    fill: str,
+) -> dict[str, str]:
+    """After a document write: fill every index of the collection; returns the states."""
+    doc = await lock_document(conn, document_id, share=False)
+    assert doc is not None
+    out: dict[str, str] = {}
+    for index in await listing(conn, collection_id):
+        st = await lock_state(conn, index.id, doc.id)
+        # chunks of a version that is neither served nor current are dropped (9.3)
+        await conn.execute(
+            "DELETE FROM chunks WHERE index_id = %s AND document_id = %s"
+            " AND doc_version <> %s AND doc_version IS DISTINCT FROM %s",
+            (index.id, doc.id, doc.version, st.version),
+        )
+        if new_version:
+            await conn.execute(
+                "UPDATE document_index_state SET state = 'pending', n_chunks = NULL,"
+                " truncated = 0, attempts = 0, error = NULL, lease_until = NULL,"
+                " queued = false WHERE document_id = %s AND index_id = %s",
+                (doc.id, index.id),
+            )
+            st = await lock_state(conn, index.id, doc.id)
+        if fill == "server":
+            present, _ = await chunks_present(conn, index, doc)
+            if st.n_chunks is None or present < st.n_chunks:
+                await chunk_document(conn, index, doc)
+        state = await settle(conn, index, doc)
+        if fill == "server" and state != "ready" and can_call(index, embedders):
+            await conn.execute(
+                "UPDATE document_index_state SET queued = true, lease_until = NULL"
+                " WHERE document_id = %s AND index_id = %s",
+                (doc.id, index.id),
+            )
+        out[index.name] = state
+    return out
+
+
+# chunk batches from a worker (10.4) ------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class PostedChunk:
+    seq: int
+    char_start: int
+    char_end: int
+    part: str
+    heading_path: list[str]
+    text: str
+    vector: list[float] | None
+
+
+async def post_batch(
+    conn: AsyncConnection[Any],
+    index: Index,
+    embedders: Mapping[str, Embedder],
+    document_id: int,
+    version: str,
+    chunker_version: str,
+    fingerprint: str | None,
+    n_chunks: int,
+    chunks: list[PostedChunk],
+) -> dict[str, Any]:
+    if chunker_version != index.chunker_version:
+        raise IndexingError(
+            409,
+            "chunker_mismatch",
+            "the chunker version differs from the index's",
+            expected=index.chunker_version,
+        )
+    if fingerprint != index.fingerprint:
+        raise IndexingError(
+            409,
+            "fingerprint_mismatch",
+            "the embedding fingerprint differs from the index's",
+            expected=index.fingerprint,
+        )
+    doc = await lock_document(conn, document_id, share=True)
+    assert doc is not None
+    if doc.version != version:
+        raise IndexingError(
+            409, "version_mismatch", "the document has another version", version=doc.version
+        )
+    problems = _check_batch(index, doc, n_chunks, chunks)
+    missing_vectors = index.embed_dim is not None and any(c.vector is None for c in chunks)
+    if missing_vectors and not can_call(index, embedders):
+        problems.append("chunks without vectors: the server cannot call this index's model")
+    if problems:
+        raise IndexingError(422, "invalid_batch", "the batch was rejected", problems=problems)
+
+    st = await lock_state(conn, index.id, doc.id)
+    if st.n_chunks is not None and st.n_chunks != n_chunks:
+        raise IndexingError(
+            409, "count_mismatch", "n_chunks differs from an earlier batch", n_chunks=st.n_chunks
+        )
+    if st.n_chunks is None:
+        await conn.execute(
+            "UPDATE document_index_state SET n_chunks = %s WHERE document_id = %s"
+            " AND index_id = %s",
+            (n_chunks, doc.id, index.id),
+        )
+    norm = await normaliser_for(conn, index)
+    pos = Positions(doc.text, doc.pages)
+    conflicts: list[int] = []
+    for c in chunks:
+        row = chunk_row(index, norm, doc, pos, _as_chunk(c))
+        await conn.execute(_INSERT, row)
+        stored = await _stored(conn, index, doc, c.seq)
+        if (
+            stored["char_start"],
+            stored["char_end"],
+            stored["part"],
+            stored["heading_path"],
+            stored["text"],
+        ) != (c.char_start, c.char_end, c.part, c.heading_path, c.text):
+            conflicts.append(c.seq)
+            continue
+        if c.vector is not None:
+            await conn.execute(
+                sql.SQL(
+                    "INSERT INTO {} (chunk_row_id, embedding) VALUES (%s, %s::real[])"
+                    " ON CONFLICT DO NOTHING"
+                ).format(index.vector_table),
+                (stored["id"], c.vector),
+            )
+    if conflicts:
+        raise IndexingError(
+            409, "chunk_conflict", "chunks differ from the stored ones", seqs=conflicts
+        )
+    state = await settle(conn, index, doc)
+    if missing_vectors and state != "ready":
+        await conn.execute(
+            "UPDATE document_index_state SET queued = true, lease_until = NULL"
+            " WHERE document_id = %s AND index_id = %s",
+            (doc.id, index.id),
+        )
+    return {"doc_id": doc.doc_id, "version": doc.version, "state": state}
+
+
+def _as_chunk(c: PostedChunk) -> Chunk:
+    part: Literal["text", "table"] = "table" if c.part == "table" else "text"
+    return Chunk(c.seq, c.char_start, c.char_end, part, tuple(c.heading_path), c.text)
+
+
+def _check_batch(index: Index, doc: Doc, n_chunks: int, chunks: list[PostedChunk]) -> list[str]:
+    problems: list[str] = []
+    seen: set[int] = set()
+    for c in chunks:
+        where = f"chunks[seq={c.seq}]"
+        if not 0 <= c.seq < n_chunks:
+            problems.append(f"{where}: seq must be below n_chunks")
+        if c.seq in seen:
+            problems.append(f"{where}: seq appears twice")
+        seen.add(c.seq)
+        if not 0 <= c.char_start <= c.char_end <= len(doc.text):
+            problems.append(f"{where}: offsets must lie within the document")
+        if c.part not in ("text", "table"):
+            problems.append(f"{where}: part must be text or table")
+        if c.vector is not None:
+            if index.embed_dim is None:
+                problems.append(f"{where}: a lexical-only index takes no vectors")
+            elif len(c.vector) != index.embed_dim:
+                problems.append(f"{where}: the vector must have {index.embed_dim} dimensions")
+    return problems
+
+
+async def _stored(conn: AsyncConnection[Any], index: Index, doc: Doc, seq: int) -> dict[str, Any]:
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT id, char_start, char_end, part, heading_path, text FROM chunks"
+            " WHERE index_id = %s AND document_id = %s AND doc_version = %s AND seq = %s",
+            (index.id, doc.id, doc.version, seq),
+        )
+        row = await cur.fetchone()
+    assert row is not None
+    row["heading_path"] = list(row["heading_path"])
+    return dict(row)
+
+
+def embedding_input(
+    prefix: str, title: str, heading_path: Sequence[str], text: str, context_header: bool
+) -> str:
+    """Document prefix, context line and text (12.8)."""
+    if not context_header:
+        return prefix + text
+    context = title if not heading_path else f"{title} | {' > '.join(heading_path)}"
+    return f"{prefix}{context}\n{text}"
