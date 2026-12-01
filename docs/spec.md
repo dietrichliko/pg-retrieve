@@ -1128,6 +1128,24 @@ A profile is a JSON object:
 
 - Every list field also accepts a length filter (`{"max_len": 100}`), so for example
   documents with very long author lists can be excluded without a dedicated parameter.
+- **Syntax (decided 2026-12-02).** `filters` is an object of field names (and `alias`).
+  A scalar is equality, for list fields "contains"; a list is any of its values; an
+  object names operations: `any`, `all` and `max_len` for list fields, `from` and `to`
+  (inclusive, either optional) for `int` and `date`. A `text` filter is one string,
+  matched as a case-insensitive substring. `alias` is `scheme:value` or a list of them,
+  normalised by the profiles in scope as a write would be. Values are converted as
+  writes convert them (10.2). All filters must hold.
+
+  ```
+  {"year": {"from": 1990, "to": 1995}, "kind": ["note", "thesis"],
+   "topics": {"all": ["b physics", "lifetimes"]}, "authors": {"max_len": 100},
+   "title": "lifetime", "alias": "doi:10.1016/0370-2693(95)00001-x"}
+  ```
+
+  A field that no collection in scope declares, or that two declare with different
+  types, is a 422. A collection whose profile does not declare a filtered field
+  contributes no documents. Filtering `person[]` by name is not built yet (a 422);
+  `max_len` on it works.
 - Undeclared metadata is returned in `outline` but cannot be filtered.
 - `list_collections` reports each collection's declared fields with types and example
   values (section 4.4).
@@ -2572,7 +2590,11 @@ The plan is the list of queries each leg runs. Every query carries a weight for 
 - **Lexical syntax.** In a lexical query, text in double quotes is a phrase, and a term
   with a leading `-` is excluded. Phrases and exclusions restrict the candidates
   (`tsv @@`) without adding to the score (6.4); the remaining terms are ORed and scored.
-  The normaliser of the index (2) runs on every term and phrase.
+  The normaliser of the index (2) runs on every term and phrase. A query of phrases
+  alone is scored by their words. A phrase whose tokens are partly prose and partly
+  symbols cannot be matched by position, since the two are separate parts of the
+  tsvector (2.4); it then requires all its tokens. An excluded phrase excludes the
+  phrase, an excluded term any of its tokens. A query of stopwords only finds nothing.
 - **Vector queries** are embedded with the model's query prefix (CLAUDE.md "Task
   prompts"), once per distinct embedding fingerprint among the indexes in scope. Query
   embeddings are cached by fingerprint and text.
@@ -2588,6 +2610,8 @@ One ranked list per lexical query and index.
 - Each list holds the top `search.lex_k` chunks (default 50).
 - The lexical score is reported with the name of the ranker that produced it. Scores of
   different indexes are not comparable and are never compared; fusion uses ranks only.
+- Until the BM25 statistics of 6.5 are built, a `bm25` request is ranked with
+  `ts_rank_cd`, and the leg says so (6.5).
 
 ### 13.5 Vector leg
 
@@ -2600,6 +2624,13 @@ One ranked list per vector query and index.
   is always on: `hnsw.iterative_scan = relaxed_order` with `hnsw.max_scan_tuples` =
   `search.vec.max_scan_tuples` (default 20,000). Relaxed order means the outer statement
   sorts the found rows again by exact distance.
+- **Query shape.** The served-version and filter test is a scalar subquery with
+  `LIMIT 1` on the vector table's rows, not a join: joined, PostgreSQL 17 flattens it
+  and sorts every candidate by distance instead of walking the HNSW index. Measured
+  2026-12-02 on 20,000 synthetic 64-dimensional vectors: 103 ms joined, 3 ms with the
+  subquery and HNSW (recall@50 against exact 0.82 on random vectors, a worst case for
+  HNSW; 1.00 with a 10% filter). A filter matching 0.25% of the chunks took 25 ms
+  through HNSW and 2 ms exact, which is what the exact path below is for.
 - **Exact search.** When a filter is selective, an exact scan over the filtered chunks is
   both faster and complete. If the filter matches at most `search.vec.exact_max`
   chunks (default 5,000, estimated from the documents matched times their chunk counts),

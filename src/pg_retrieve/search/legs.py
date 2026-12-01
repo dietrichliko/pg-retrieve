@@ -1,0 +1,208 @@
+"""The lexical and the vector leg: one ranked list per query and index (docs/spec.md 13.4, 13.5).
+
+Both read chunks through `document_index_state`, so only the version an index serves is
+searched (9.3), and apply the filter predicate in the same statement, before ranking.
+Each leg runs in its own transaction with the database timeout of 13.10. Statements are
+composed with every value as a literal and run without parameters, so a `%` in a query
+or a filter value is never read as a placeholder.
+"""
+
+from __future__ import annotations
+
+import re
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from typing import Any
+
+from psycopg import AsyncConnection, sql
+
+from pg_retrieve.config import Config
+from pg_retrieve.embedding import Embedder
+from pg_retrieve.indexes.store import Index
+from pg_retrieve.search.filters import Predicate
+from pg_retrieve.search.lexquery import LexQuery
+
+_SERVED = (
+    " JOIN document_index_state s ON s.document_id = c.document_id"
+    " AND s.index_id = c.index_id AND s.version = c.doc_version"
+    " JOIN documents d ON d.id = c.document_id"
+)
+_VECTOR_TYPE = re.compile(r"^(halfvec|vector)\(\d+\)$")
+
+
+@dataclass(frozen=True)
+class Hit:
+    row_id: int  # chunks.id
+    chunk_id: str
+    document_id: int
+    score: float
+    rank: int  # from 1
+
+
+@dataclass
+class LegResult:
+    hits: list[Hit]
+    ranker: str | None = None  # lexical: the ranker that produced the scores
+    exact: bool = False  # vector: an exact scan instead of HNSW
+    cut_short: bool = False  # vector: fewer hits than asked because the scan stopped
+    notes: list[str] = field(default_factory=list)
+
+
+def _hits(rows: list[Any]) -> list[Hit]:
+    return [Hit(int(r[0]), str(r[1]), int(r[2]), float(r[3]), i) for i, r in enumerate(rows, 1)]
+
+
+async def _local(conn: AsyncConnection[Any], name: str, value: str | int) -> None:
+    await conn.execute("SELECT set_config(%s, %s, true)", (name, str(value)))
+
+
+# lexical (13.4) ----------------------------------------------------------------------------
+
+
+async def lexical(
+    conn: AsyncConnection[Any],
+    config: Config,
+    index: Index,
+    query: LexQuery,
+    predicate: Predicate,
+    k: int,
+    ranker: str = "ts_rank_cd",
+) -> LegResult:
+    notes: list[str] = []
+    if ranker == "bm25":  # no statistics yet (6.5): ts_rank_cd stands in, and says so
+        notes.append("bm25 statistics are not available; ranked with ts_rank_cd")
+    await _local(conn, "statement_timeout", config.search.db_timeout_ms)
+    cur = await conn.execute(
+        sql.SQL(
+            "SELECT c.id, c.chunk_id, c.document_id, ts_rank_cd(c.tsv, {score}) AS score"
+            " FROM chunks c" + _SERVED + " WHERE c.index_id = {index} AND numnode({score}) > 0"
+            " AND c.tsv @@ {candidates} AND {filter}"
+            " ORDER BY score DESC, c.chunk_id LIMIT {k}"
+        ).format(
+            index=sql.Literal(index.id),
+            k=sql.Literal(k),
+            score=query.score,
+            candidates=query.candidates,
+            filter=predicate.sql,
+        )
+    )
+    return LegResult(_hits(list(await cur.fetchall())), ranker="ts_rank_cd", notes=notes)
+
+
+# vector (13.5) ------------------------------------------------------------------------------
+
+
+async def vector_type(conn: AsyncConnection[Any], index: Index) -> str:
+    """The column type of the index's vectors, such as `halfvec(768)`."""
+    cur = await conn.execute(
+        "SELECT format_type(atttypid, atttypmod) FROM pg_attribute"
+        " WHERE attrelid = to_regclass(%s) AND attname = 'embedding'",
+        (f"chunk_vectors_{index.id}",),
+    )
+    row = await cur.fetchone()
+    if row is None or not _VECTOR_TYPE.match(str(row[0])):
+        raise RuntimeError(f"index {index.name} has no vector table")
+    return str(row[0])
+
+
+async def vector(
+    conn: AsyncConnection[Any],
+    config: Config,
+    index: Index,
+    query_vector: list[float],
+    predicate: Predicate,
+    k: int,
+) -> LegResult:
+    cfg = config.search.vec
+    vtype = await vector_type(conn, index)
+    q = sql.SQL("({}::real[])::{}").format(sql.Literal(query_vector), sql.SQL(vtype))
+    await _local(conn, "statement_timeout", config.search.db_timeout_ms)
+    exact = predicate.active and await _estimate(conn, index, predicate) <= cfg.exact_max
+    if exact:
+        cur = await conn.execute(
+            sql.SQL(
+                "WITH cand AS MATERIALIZED (SELECT c.id, c.chunk_id, c.document_id"
+                " FROM chunks c" + _SERVED + " WHERE c.index_id = {index} AND {filter})"
+                " SELECT cand.id, cand.chunk_id, cand.document_id, 1 - (v.embedding <=> {q})"
+                " FROM cand JOIN {table} v ON v.chunk_row_id = cand.id"
+                " ORDER BY v.embedding <=> {q}, cand.chunk_id LIMIT {k}"
+            ).format(
+                index=sql.Literal(index.id),
+                k=sql.Literal(k),
+                filter=predicate.sql,
+                q=q,
+                table=index.vector_table,
+            )
+        )
+        return LegResult(_hits(list(await cur.fetchall())), exact=True)
+
+    await _local(conn, "hnsw.ef_search", cfg.ef_search)
+    await _local(conn, "hnsw.iterative_scan", "relaxed_order")
+    await _local(conn, "hnsw.max_scan_tuples", cfg.max_scan_tuples)
+    # The served-version and filter test is a scalar subquery with LIMIT 1, which the
+    # planner cannot flatten into a join: joined, it sorts every candidate instead of
+    # walking the HNSW index (measured 2026-12-02: 103 ms against 3 ms for 20k vectors).
+    cur = await conn.execute(
+        sql.SQL(
+            "SELECT c.id, c.chunk_id, c.document_id, 1 - h.dist FROM ("
+            " SELECT v.chunk_row_id, v.embedding <=> {q} AS dist FROM {table} v"
+            " WHERE (SELECT true FROM chunks c" + _SERVED + " WHERE c.id = v.chunk_row_id"
+            " AND {filter} LIMIT 1)"
+            " ORDER BY v.embedding <=> {q} LIMIT {k}) h"
+            " JOIN chunks c ON c.id = h.chunk_row_id"
+            " ORDER BY h.dist, c.chunk_id"  # relaxed order: sort again by exact distance
+        ).format(k=sql.Literal(k), filter=predicate.sql, q=q, table=index.vector_table)
+    )
+    hits = _hits(list(await cur.fetchall()))
+    cut_short = False
+    if len(hits) < k:
+        cut_short = await _eligible(conn, index, predicate) > len(hits)
+    return LegResult(hits, cut_short=cut_short)
+
+
+async def _estimate(conn: AsyncConnection[Any], index: Index, predicate: Predicate) -> int:
+    """Chunks the filter leaves, from the documents it matches (13.5)."""
+    cur = await conn.execute(
+        sql.SQL(
+            "SELECT coalesce(sum(s.n_chunks), 0) FROM document_index_state s"
+            " JOIN documents d ON d.id = s.document_id"
+            " WHERE s.index_id = {} AND s.version IS NOT NULL AND {}"
+        ).format(sql.Literal(index.id), predicate.sql)
+    )
+    row = await cur.fetchone()
+    return int(row[0]) if row else 0
+
+
+async def _eligible(conn: AsyncConnection[Any], index: Index, predicate: Predicate) -> int:
+    cur = await conn.execute(
+        sql.SQL(
+            "SELECT count(*) FROM {} v JOIN chunks c ON c.id = v.chunk_row_id"
+            + _SERVED
+            + " WHERE {}"
+        ).format(index.vector_table, predicate.sql)
+    )
+    row = await cur.fetchone()
+    return int(row[0]) if row else 0
+
+
+# query vectors (13.3) -----------------------------------------------------------------------
+
+
+class QueryVectors:
+    """Query embeddings with the model's query prefix, cached by fingerprint and text."""
+
+    def __init__(self, size: int) -> None:
+        self.size = size
+        self.cache: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
+
+    async def get(self, embedder: Embedder, text: str) -> list[float]:
+        key = (embedder.fingerprint, text)
+        if key in self.cache:
+            self.cache.move_to_end(key)
+            return self.cache[key]
+        vec = (await embedder.embed([embedder.query_prefix + text]))[0]
+        if self.size:
+            self.cache[key] = vec
+            while len(self.cache) > self.size:
+                self.cache.popitem(last=False)
+        return vec

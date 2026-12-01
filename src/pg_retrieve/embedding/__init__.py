@@ -20,6 +20,7 @@ class Embedder(Protocol):
     dimension: int
     batch_size: int
     document_prefix: str
+    query_prefix: str
     available: bool  # False after a failed start-up check (14.3)
 
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
