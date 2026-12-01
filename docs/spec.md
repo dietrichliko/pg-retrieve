@@ -167,15 +167,17 @@ embedding, not insertion.
   Markdown, chunks it with the shared chunker library, embeds with the `local` backend,
   and posts batches of chunks with their vectors to
   `POST /collections/{name}/indexes/{index}/chunks`. Each batch states the document id,
-  content hash, chunker version and embedding fingerprint. The server rejects a batch
+  the document `version` (the SHA-256 of its text, 9.2), the chunker version and the
+  embedding fingerprint (14.3). The server rejects a batch
   whose fingerprint or chunker version differs from the index's, inserts with COPY, and
   updates the lexical index in the same transaction. A batch of 256 chunks with 1024-dimensional vectors is about 1 MB;
   the full DELPHI corpus is about 600 requests.
-- **Without a GPU.** The same endpoint accepts chunks without vectors. The server then
-  embeds them with its configured `openai` backend, in batches, rate-limited, as a
-  background job per document, and the document becomes searchable when its vectors
-  are complete. Lexical search works immediately. This is the path for small updates
-  from a laptop or a CI job.
+- **Without a GPU.** The same endpoint accepts chunks without vectors when the server
+  can call the index's model (10.4). The server then embeds them with its configured
+  `openai` backend, in batches, rate-limited, through the embedding queue (10.3), and
+  the vector leg finds the document when its vectors are complete. Lexical search works
+  immediately. This is the path for small updates from a laptop or a CI job. Simpler
+  still, a client sends whole documents (10.2) and the server chunks them too.
 - **Through a batch API (proposed).** Where the configured endpoint offers the OpenAI
   batch API (`/v1/files`, `/v1/batches`, one `/v1/embeddings` request per JSONL line
   with `custom_id`), a worker without a GPU can embed a bulk load or a re-embedding
@@ -190,18 +192,19 @@ embedding, not insertion.
   window of up to a day; the service stays stateless. No second outbound destination:
   the batch API is a route of the configured endpoint. Not specified further until an
   endpoint offering it for embeddings has been checked.
-- **Idempotency.** A document whose content hash and fingerprint already match is
+- **Idempotency.** A document whose `version` and fingerprint already match is
   skipped. Changed documents replace their chunks atomically. The manifest from the
   upstream repository (`md/manifest.jsonl`) is the natural driver: the CLI compares
   its hashes with `GET /collections/{name}/documents?fields=hash` and posts only the
   difference.
 - **Re-embedding.** A model change is a new index (section 3), created by an admin and
-  filled by the worker while the old one stays the default. When the new index is
-  complete, the admin switches the default and deletes the old index. No staging table
-  is needed; the index is the staging area.
-- **Credentials.** The worker uses a personal token with role ceiling `write` (or
-  `admin` for re-embedding) and pattern `delphi/*`, created on the `/me` page with an
-  expiry of a few days. The token never leaves the user's namespace on ml.cern.ch.
+  filled by the worker, or by the server from the stored documents (3.5), while the old
+  one stays the default. When the new index is complete, the admin switches the default
+  and deletes the old index. No staging table is needed; the index is the staging area.
+- **Credentials.** The worker uses a personal token with role ceiling `write` and
+  pattern `delphi/*`, created on the `/me` page with an expiry of a few days; posting
+  chunks needs `write`, also into a new index (3.5). Creating that index and switching
+  the default need `admin`. The token never leaves the user's namespace on ml.cern.ch.
 
 ### 1.7 Standalone interface
 
@@ -545,11 +548,14 @@ An index belongs to one collection and bundles everything that decides what is s
 | Field | Meaning |
 |---|---|
 | `name` | unique within the collection, for example `default`, `qwen06`, `sem-chunks`, `nonorm` |
-| `chunker`, `chunker_version` | the chunker plugin and its version |
-| `embed_model`, `embed_fingerprint`, `embed_dim` | the embedding model, its fingerprint (section 1.6), and the vector dimension |
+| `chunker`, `chunker_options`, `chunker_version` | the chunker plugin, its options with defaults filled in, and the version string that covers both (12.2) |
+| `embed_model`, `embed_fingerprint`, `embed_dim` | the embedding model, its fingerprint and full model entry (14.3), and the vector dimension; all three `null` for a lexical-only index |
 | `normaliser`, `normaliser_version`, `lexicon` | the lexical normaliser and the exact lexicon version it uses (section 2) |
-| `lexical_backend` | `tsvector` or `pg_textsearch` (section 6) |
-| `status` | `building`, `ready`, `retired` |
+| `lexical_backend` | `tsvector` or `pg_textsearch` (section 6), never `auto` |
+| `status` | `building`, `ready`, `retired` (3.5) |
+
+A lexical-only index has chunks and lexical data but no vectors; the vector leg skips it,
+and a document in it is complete when it is `lexical` (10.3).
 
 Documents are shared: one copy of the Markdown per collection, with its metadata,
 outline and line numbering. Chunks, vectors, the HNSW index and the lexical index belong
@@ -565,10 +571,12 @@ stored and remain per-request switches.
 
 ### 3.3 Default and selection
 
-- Every collection has exactly one default index. A new collection gets a `default`
-  index from the service configuration (`index.defaults`: chunker, embedding model,
-  normaliser, and a lexicon reference such as `physics@latest`, resolved when the index
-  is created).
+- Every collection has exactly one default index, and it is `ready`. `POST /collections`
+  creates a `default` index in the same transaction, from the service configuration
+  (`index.defaults`: chunker and options, embedding model or `null`, normaliser, a
+  lexicon reference such as `physics@latest`, and the lexical backend), resolved as in
+  3.5. The collection is empty, so the index starts `ready`. With `embedding: null`, the
+  default of the built-in configuration, that index is lexical-only.
 - `search`, `get_chunk` and `outline` take an optional `index` name and fall back to the
   default. A request naming an index that is not `ready` is an error. The HTTP and MCP
   interfaces expose the parameter; the MCP tool description says to omit it unless an
@@ -582,26 +590,65 @@ stored and remain per-request switches.
 
 - Document ids are the ingest ids (section on corpus) and are the same in every index.
 - Page numbers come from the document and are the same in every index.
-- A chunk id is derived from the document content hash, the chunker version and the
-  chunk sequence number. It is stable across re-ingests of the same index and differs
-  between indexes with different chunkers. Comparisons between indexes are therefore
-  made at document or page level, not by chunk id.
+- A chunk id is derived from the document id, the document `version` (its content
+  hash), the chunker version and the chunk sequence number (9.2). The document id is
+  part of it because two documents of a collection may have the same text, and their
+  chunks must not share ids. It is stable across re-ingests of the same index and
+  differs between indexes with different chunkers. Comparisons between indexes are
+  therefore made at document or page level, not by chunk id.
 
 ### 3.5 Lifecycle
 
-All of it needs `admin` on the collection.
+Rights: creating, changing the status of, switching to and deleting an index need
+`admin` on the collection. Filling one with chunk batches needs `write`, as every ingest
+does (10.4), so a worker's token needs no more than `write`. Listing and reading indexes
+needs `read`.
 
-1. `POST /collections/{name}/indexes` creates the index in status `building`, with its
-   chunker, embedding model and normaliser.
-2. The bulk worker (section 1.6) fills it with
-   `POST /collections/{name}/indexes/{index}/chunks`. Documents become searchable in that
-   index as they complete. Lexical search in the index works before the vectors arrive.
-3. `PUT /collections/{name}/indexes/{index}/status` sets `ready` when the admin is
-   satisfied (the server reports how many documents are complete).
-4. `PUT /collections/{name}/default-index` switches the default. Readers notice nothing
-   except different results.
-5. `DELETE /collections/{name}/indexes/{index}` removes chunks, vectors and the lexical
-   data. The default index cannot be deleted.
+1. `POST /collections/{name}/indexes` creates the index in status `building`. Body:
+
+   ```
+   {
+     "name": "qwen06",                    // required, unique in the collection
+     "chunker": "markdown",               // default: index.defaults
+     "chunker_options": {"max_chars": 3000},
+     "embedding": "qwen3-06b",            // a name from models.embedding, or null
+     "normaliser": "physics",
+     "lexicon": "physics@latest",         // name@version or name@latest, or null
+     "lexical_backend": "auto",           // auto, tsvector or pg_textsearch
+     "fill": "server"                     // "server" (default) or "none"
+   }
+   ```
+
+   Omitted fields take the values of `index.defaults`; `embedding` and `lexicon` given
+   as `null` stay `null`. The server resolves everything once and stores the result:
+   the chunker options with defaults filled in and the `chunker_version` (12.2), the
+   model's fingerprint and full entry (14.3), the exact lexicon version, and `auto` as
+   the backend detected now (6.2). Later configuration changes never alter an existing
+   index. It refuses (422) an unknown chunker, model, normaliser or lexicon, invalid
+   chunker options, a model whose input limit the chunks cannot fit (12.8), and a
+   dimension above pgvector's HNSW limit for `index.vector_type` (3.6). It creates the
+   vector table and its HNSW index (9.2) in the same transaction.
+2. Filling. With `fill: "server"` the server puts every document of the collection into
+   its embedding queue for the new index (10.3), which chunks, indexes and embeds them
+   from the stored text. This needs no client and is the usual way to re-chunk, change
+   a normaliser, or re-embed through the configured endpoint. With `fill: "none"` a
+   worker fills it with `POST /collections/{name}/indexes/{index}/chunks` (1.6, 10.4),
+   for models only a GPU host runs. Either way, documents written later are filled as
+   for every index (10.2). Lexical search in the index works for a document before its
+   vectors arrive.
+3. `GET /collections/{name}/indexes/{index}` reports the counts per state (10.3).
+   `PUT /collections/{name}/indexes/{index}/status` with `{"status": "ready"}` marks it
+   ready when the admin is satisfied; the server does not require every document to be
+   complete.
+4. `PUT /collections/{name}/default-index` with `{"index": "qwen06"}` switches the
+   default. The target must be `ready`. Readers notice nothing except different results.
+5. `DELETE /collections/{name}/indexes/{index}` removes chunks, vectors, the vector table
+   and the lexical data. The default index cannot be deleted (409).
+
+Status transitions are `building` → `ready` → `retired` and back from `retired` to
+`ready`. A `building` or `retired` index cannot be searched (3.3), but it is still filled,
+so a retired index can return to service. The default index cannot be retired (409).
+Writes and fills continue for every status.
 
 Readers of a collection can list its indexes with their status, so an evaluation can
 discover what is available. Re-embedding after a model change is this lifecycle: new
@@ -624,6 +671,12 @@ A normaliser-only variant still needs its own chunks (text only, no vectors), wh
 cheap; sharing vectors between such indexes is a possible optimisation, not part of the
 interface.
 
+pgvector's HNSW index takes at most 2,000 dimensions for `vector` and 4,000 for
+`halfvec`, so index creation refuses a model above the limit of the configured
+`index.vector_type`. The HNSW index is created with the vector table and filled as
+vectors arrive. Building it once after a bulk load instead is faster and a possible
+optimisation, to be measured before it changes the lifecycle.
+
 ### 3.7 Decisions taken
 
 - The index, not the collection, carries chunker, embedding model and normaliser
@@ -631,6 +684,12 @@ interface.
 - Re-embedding is a new index plus a default switch, replacing the staging table of an
   earlier draft of section 1.6.
 - Query expansion and reranking stay per-request switches outside the index.
+- Decided 2026-12-02, before implementing indexes: chunk ids include the document id;
+  filling an index with chunk batches needs `write`, everything else in 3.5 `admin`;
+  a new index is filled by the server from the stored documents unless `fill: "none"`;
+  a collection's default index is created with it and is always `ready`; an index
+  stores its resolved settings and never follows later configuration changes; the
+  status transitions of 3.5.
 
 ## 4. MCP server
 
@@ -1445,12 +1504,14 @@ documents(id, collection_id, doc_id, title, text, frontmatter jsonb, metadata js
           origin {ingest,api}, created_by, created_at, updated_by, updated_at,
           UNIQUE (collection_id, doc_id))
 document_aliases(document_id, scheme, value)             -- 7.4
-document_index_state(document_id, index_id, version, state, error, updated_at,
+document_index_state(document_id, index_id, version NULL, state, error,
+                     queued, attempts, lease_until NULL, n_chunks NULL, truncated,
+                     updated_at,
                      PRIMARY KEY (document_id, index_id))
 chunks(id, index_id, document_id, doc_version, seq, chunk_id, part, text,
        heading_path text[], char_start, char_end, line_start, line_end,
        page_start NULL, page_end NULL, tokens, tsv, lex_len,
-       UNIQUE (index_id, chunk_id))
+       UNIQUE (index_id, chunk_id), UNIQUE (index_id, document_id, doc_version, seq))
 chunk_vectors_<index_id>(chunk_row_id PRIMARY KEY, embedding halfvec(<dim>))
 chunk_history(index_id, chunk_id, doc_id, version, line_start, line_end, superseded_at)
 document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
@@ -1483,9 +1544,16 @@ document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
   character, or `NULL` when `pages` is `NULL`, never guessed.
 - **`chunks`** of all indexes share one table (6.3). `part` is `text` or `table` (5.2).
   `doc_version` is the version the chunk was cut from.
-- **Chunk id.** `chunk_id` is derived from `version`, the index's `chunker_version` and
-  `seq` (3.4), as `c` plus the first 20 hex digits of the SHA-256 of
-  `version:chunker_version:seq`. It is unique within an index.
+- **Chunk id.** `chunk_id` is derived from the document's `doc_id` and `version`, the
+  index's `chunker_version` and `seq` (3.4), as `c` plus the first 20 hex digits of the
+  SHA-256 of the canonical JSON array `[doc_id, version, chunker_version, seq]` (no
+  whitespace, UTF-8). A JSON array rather than a joined string, because `doc_id` may
+  contain `:`. It is unique within an index, also for two documents with the same text.
+- **`document_index_state`** holds, per document and index, the served version, the
+  progress of the current one (10.3), and the embedding queue: `queued` (the server has
+  work to do for it), `attempts`, `lease_until` (a claim or a retry delay) and
+  `n_chunks` (the count announced by chunk batches, 10.4), and `truncated` (chunks of
+  the current version counted as truncated, 12.8).
 - **Vectors** live in one table per index, created with the index, because the dimension
   is a column type: `chunk_vectors_<index_id>` with a `halfvec` or `vector` column
   (config `index.vector_type`, default `halfvec`) and an HNSW index with cosine distance.
@@ -1500,6 +1568,22 @@ document_changes(seq bigserial PRIMARY KEY, collection_id, doc_id, version NULL,
 A document has one current `version`. Each index serves chunks of the version recorded in
 `document_index_state` for that index, so a new version's chunks can be built while the old
 ones still answer (10.3). Searches, `get_chunk` and `outline` read through that state.
+
+- **The served version** is `document_index_state.version`. Every leg selects chunks with
+  `chunks.doc_version = document_index_state.version`, never by `documents.version`.
+- **A new document** gets its served version as soon as it is `lexical`, so lexical search
+  finds it before its vectors are complete.
+- **A replaced document** keeps serving the old version until the new one is `ready`, or
+  `lexical` in a lexical-only index. The switch is one transaction: it sets the served
+  version, records the old chunks in `chunk_history`, and deletes them with their vectors.
+- **The vector leg** joins the index's vector table, so chunks without a vector never
+  match: a new document that is only `lexical` is skipped until its vectors arrive.
+- **A newer version during a build.** When a document is written again while a version
+  that was never served is still being built, that version's chunks and vectors are
+  deleted (not recorded in `chunk_history`, as nobody saw them), and the new one is
+  built from the start.
+- **`state`, `error` and `n_chunks`** always describe `documents.version`, the current
+  version, which may differ from the served one.
 
 ### 9.4 Schema and migrations
 
@@ -1577,10 +1661,14 @@ client holds database credentials.
 - `if_version` makes the write conditional. A different current `version` returns 409
   with the current `version` in the body, so nobody overwrites a document they did not
   read. Omitted, the write is unconditional, as bulk ingest is.
-- `fill: "server"` chunks the document for every index of the collection that is
-  `building` or `ready` and embeds the chunks with the index's backend as a background
-  job. `fill: "none"` stores the document only; a worker then posts chunks (10.4). The
-  response returns `version`, `changed`, any warnings, and per index the state (10.3).
+- `fill: "server"` chunks the document for every index of the collection, whatever its
+  status, and builds its lexical data, in the same transaction as the write. When the
+  call returns, the document is `lexical` in every index (`ready` in a lexical-only
+  one), and the embedding queue (10.3) embeds the chunks for indexes whose model the
+  server can call. For the others the document stays `lexical` until a worker posts the
+  vectors (10.4). `fill: "none"` stores the document only, `pending` in every index; a
+  worker then posts chunks (10.4). The response returns `version`, `changed`, any
+  warnings, and per index the state (10.3).
 - Alias conflicts and profile errors (a declared field of the wrong type) reject the
   whole write with 422 and a list of problems. Undeclared metadata is kept.
 - A document over `ingest.max_chars` (default 20 million characters) is rejected with 413.
@@ -1627,17 +1715,44 @@ Per document and index, `state` is one of:
 
 | State | Meaning |
 |---|---|
-| `pending` | the version is stored; chunks are being built or embedded |
+| `pending` | the version is stored; its chunks are not all there yet |
 | `lexical` | chunks and lexical data exist, vectors are still arriving |
-| `ready` | chunks, lexical data and all vectors exist |
-| `failed` | embedding failed after retries; `error` says why |
+| `ready` | chunks, lexical data and all vectors exist (a lexical-only index skips `lexical`) |
+| `failed` | the server's work failed after retries; `error` says why |
 
 - A new document is searchable lexically as soon as it is `lexical`; the vector leg
   skips it until `ready`.
 - A new version of an existing document leaves the previous version serving until the new
   one is `ready`; the switch is one transaction and the old chunks go to `chunk_history`.
-  A re-ingest therefore never shows a half-filled document. If embedding is disabled for
-  the index, `lexical` is enough to switch.
+  A re-ingest therefore never shows a half-filled document. In a lexical-only index,
+  `lexical` is `ready`. The exact rules are in 9.3.
+
+**The embedding queue.** The service keeps no local state and may run as several
+replicas, so its background work is a queue in the database: the rows of
+`document_index_state` with `queued` true. A row is queued when the server has work to
+do for the current version: chunking it (an index filled with `fill: "server"`, 3.5),
+embedding its chunks (a write with `fill: "server"`, or a chunk batch without vectors),
+or both. The server "can call" an index's model when the configuration has an embedding
+model of that name with the `openai` backend and the fingerprint stored in the index
+(14.3); rows of other indexes are never queued.
+
+- Every replica runs `ingest.embed_concurrency` workers. A worker claims one row with
+  `SELECT ... WHERE queued AND (lease_until IS NULL OR lease_until < now())
+  ORDER BY updated_at FOR UPDATE SKIP LOCKED LIMIT 1`, sets `lease_until` to now plus
+  `ingest.lease_s` (default 600) and commits, so a crashed replica's claims run out and
+  another replica takes them over.
+- With the claim it chunks the current version if its chunks are missing (to
+  `lexical`), embeds the chunks without a vector in batches of the model's `batch_size`,
+  taking vectors from the cache where it can, and finishes with `ready`, the switch of
+  9.3 and `queued` false. Each step commits on its own, so a taken-over claim resumes
+  where the last one stopped. A row whose current version changed since the claim is
+  left to the next claim.
+- A failure (a model error, a timeout, a rate limit) increments `attempts` and sets
+  `lease_until` to a retry delay that doubles from `ingest.retry_base_s` (default 30).
+  After `ingest.max_attempts` (default 5) the row becomes `failed` with the last
+  `error`, and `queued` false. Model output the server cannot use, such as a vector of
+  the wrong dimension, fails at once.
+- The queue holds no other work and runs no schedule of its own.
 - Replacing a document replaces all of its chunks in every index, because chunk ids and
   boundaries follow from the text. After the switch the old chunks and vectors are
   deleted; only `chunk_history` rows remain. A single document can therefore be replaced
@@ -1647,23 +1762,58 @@ Per document and index, `state` is one of:
   A chunk whose text is unchanged in a new version takes its vector from the cache and
   skips the model call. Most revisions of a paper change few chunks, but shifted chunk
   boundaries limit the saving; measure it before relying on it.
-- `failed` documents are retried by a background sweep and by re-posting the document;
-  `GET /collections/{c}/indexes/{index}` reports counts per state.
+- `failed` documents are retried by re-posting the document, or for a whole index by
+  `POST /collections/{c}/indexes/{index}:retry` (`write`), which queues every `failed`
+  row again with `attempts` reset. There is no automatic sweep: an endpoint that stays
+  down would otherwise be called forever. `GET /collections/{c}/indexes/{index}` reports
+  counts per state, the queue length, and the number of chunks the endpoint truncated
+  (12.8).
 
 ### 10.4 Chunk batches from a worker
 
 As in 1.6: a worker that holds the document text chunks it with the shared chunker and
 posts to `POST /collections/{c}/indexes/{index}/chunks` the document id, `version`,
 chunker version, embedding fingerprint and the chunks, with or without vectors. The
-document must exist with that `version`, or the batch is rejected (409). Rules:
+document must exist with that `version`, or the batch is rejected (409). It needs `write`
+on the collection, whatever the index's status (3.5). Body:
+
+```
+{
+  "doc_id": "delphi-note-91-123",
+  "version": "<sha256>",
+  "chunker_version": "markdown/1/3f2a9c1e",
+  "embed_fingerprint": "9d1c...",          // null for a lexical-only index
+  "n_chunks": 42,
+  "chunks": [{"seq": 0, "char_start": 0, "char_end": 3412, "part": "text",
+              "heading_path": ["Introduction"], "text": "...",
+              "vector": [0.012, ...]}]     // optional
+}
+```
+
+Rules:
 
 - A batch whose fingerprint or chunker version differs from the index's is rejected (1.6).
 - The server recomputes `chunk_id`, line numbers and page ranges from `seq` and the
   character offsets, so clients cannot assign ids. Clients send `seq`, `char_start`,
-  `char_end`, `part`, `heading_path`, `text` and optionally the vector.
-- Chunks of one document and version may arrive in several batches. The document is
-  `lexical` once all chunks are present and `ready` when every vector is. The server
-  knows the expected count because the first batch states `n_chunks`.
+  `char_end`, `part`, `heading_path`, `text` and optionally the vector. Offsets must lie
+  within the document and `seq` below `n_chunks` (422).
+- The server does not check `text` against the stored document: the removals of 12.7
+  mean a chunk's text is not a plain slice of it, and checking would mean re-running
+  the chunker. Posted text is trusted on the strength of `write`, like a written
+  document.
+- Chunks of one document and version may arrive in several batches, in any order. Every
+  batch states `n_chunks`, and a batch whose count differs from an earlier one is
+  rejected (409). The document is `lexical` once all chunks are present and `ready` when
+  every vector is.
+- Posting the same `seq` again is idempotent: a chunk equal to the stored one in offsets,
+  `part`, `heading_path` and `text` is accepted, and its vector is stored if the chunk
+  has none yet; a stored vector is kept. A chunk that differs is rejected (409). This
+  lets a worker post vectors for chunks the server cut itself (10.2) and resend a batch
+  after a timeout.
+- Vectors must have the index's dimension; a vector for a lexical-only index is rejected
+  (422). A batch with chunks that lack vectors is accepted only when the server can call
+  the index's model (10.3), which then embeds them through the queue; otherwise it is
+  rejected (422), because nothing would ever complete them.
 
 ### 10.5 Synchronising a collection
 
@@ -1791,6 +1941,12 @@ owns the text of a document, and metadata comes from the same job or through it.
 - The change feed is a core endpoint (resolving 8.8 item 4).
 - Page provenance reaches the core only as the `pages` map; markers are a client-side
   convention (10.7), never parsed by the server (decided 2026-11-29, resolving 8.8 item 7).
+- Decided 2026-12-02, before implementing indexes: a write with `fill: "server"` chunks
+  and indexes lexically in its own transaction, only embedding is deferred; background
+  work is a queue in `document_index_state` claimed with `SKIP LOCKED` and leases;
+  `failed` rows are retried by hand, not by a sweep; every chunk batch states
+  `n_chunks`; re-posted chunks are idempotent and may add vectors; chunks without
+  vectors need a model the server can call.
 
 ## 11. HTTP API
 
@@ -1821,7 +1977,7 @@ owns the text of a document, and metadata comes from the same job or through it.
 | | `GET /collections/{c}/documents/{doc_id}/outline` | read |
 | | `PUT`, `DELETE /collections/{c}/documents/{doc_id}` (10.2) | write |
 | | `POST /collections/{c}/documents:delete`, `POST /collections/{c}/diff` (10.5) | write |
-| Chunks | `POST /collections/{c}/indexes/{index}/chunks` (10.4) | write |
+| Chunks | `POST /collections/{c}/indexes/{index}/chunks` (10.4), `POST /collections/{c}/indexes/{index}:retry` (10.3) | write |
 | | `GET /chunks/{chunk_id}?index=` (11.4) | read |
 | Search | `POST /search` (11.3) | read |
 | Packages | `POST /resolve`, `POST /visible`, `GET /changes` (11.5) | read |
@@ -2675,7 +2831,10 @@ lexicon:
 ingest:
   max_chars: 20000000
   prune_max_fraction: 0.2
-  embed_concurrency: 4                # embedding jobs per service instance (10.2)
+  embed_concurrency: 4                # queue workers per service instance (10.3)
+  lease_s: 600                        # how long a queue claim lasts (10.3)
+  retry_base_s: 30                    # first retry delay, doubled per attempt (10.3)
+  max_attempts: 5                     # then the row is failed (10.3)
 embed:
   cache: true                         # vector reuse by chunk text (10.3)
 chunks:

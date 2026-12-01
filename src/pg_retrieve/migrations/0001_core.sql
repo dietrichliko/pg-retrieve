@@ -171,18 +171,27 @@ CREATE TABLE document_aliases (
 CREATE INDEX document_aliases_document ON document_aliases (document_id);
 CREATE INDEX document_aliases_lookup ON document_aliases (scheme, value);
 
--- version: the document version this index serves (NULL before the first is ready).
--- state, error: progress of the document's current version in this index (10.3).
+-- version: the document version this index serves (NULL until the first is served, 9.3).
+-- state, error, n_chunks: progress of the document's current version (10.3, 10.4).
+-- queued, attempts, lease_until: the embedding queue (10.3); lease_until is a claim
+-- or a retry delay.
 CREATE TABLE document_index_state (
     document_id  bigint NOT NULL REFERENCES documents ON DELETE CASCADE,
     index_id     bigint NOT NULL REFERENCES indexes ON DELETE CASCADE,
     version      text,
     state        text NOT NULL CHECK (state IN ('pending', 'lexical', 'ready', 'failed')),
     error        text,
-    updated_at   timestamptz NOT NULL DEFAULT now(),
+    queued       boolean NOT NULL DEFAULT false,
+    attempts     integer NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    lease_until  timestamptz,
+    n_chunks     integer CHECK (n_chunks >= 0),
+    truncated    integer NOT NULL DEFAULT 0 CHECK (truncated >= 0),  -- 12.8
+    updated_at  timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (document_id, index_id)
 );
 CREATE INDEX document_index_state_index ON document_index_state (index_id, state);
+CREATE INDEX document_index_state_queue ON document_index_state (updated_at)
+    WHERE queued;
 
 -- Chunks of all indexes (9.2, 6.3) --------------------------------------------------
 
