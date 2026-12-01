@@ -49,20 +49,20 @@ def test_builtins_are_registered_once(
 
 def test_service_lexicon_versions(client: TestClient, root: str, run_cli: Cli) -> None:
     lex = {"units": ["GeV"]}
-    r = client.post("/lexicons/physics", json=lex, headers=h(root))
+    r = client.post("/lexicons/vocab", json=lex, headers=h(root))
     assert r.status_code == 201
     assert (r.json()["version"], r.json()["created"]) == (1, True)
-    same = client.post("/lexicons/physics", json={"units": ["GeV"]}, headers=h(root))
+    same = client.post("/lexicons/vocab", json={"units": ["GeV"]}, headers=h(root))
     assert (same.status_code, same.json()["created"]) == (200, False)
-    v2 = client.post("/lexicons/physics", json={"units": ["GeV", "TeV"]}, headers=h(root)).json()
+    v2 = client.post("/lexicons/vocab", json={"units": ["GeV", "TeV"]}, headers=h(root)).json()
     assert v2["version"] == 2
 
     reader = token_for(run_cli, "reader")
-    got = client.get("/lexicons/physics/latest", headers=h(reader)).json()
+    got = client.get("/lexicons/vocab/latest", headers=h(reader)).json()
     assert (got["version"], got["body"]) == (2, {"units": ["GeV", "TeV"]})
-    assert client.get("/lexicons/physics/1", headers=h(reader)).json()["body"] == lex
-    assert client.get("/lexicons/physics/9", headers=h(reader)).status_code == 404
-    assert client.post("/lexicons/physics", json=lex, headers=h(reader)).status_code == 403
+    assert client.get("/lexicons/vocab/1", headers=h(reader)).json()["body"] == lex
+    assert client.get("/lexicons/vocab/9", headers=h(reader)).status_code == 404
+    assert client.post("/lexicons/vocab", json=lex, headers=h(reader)).status_code == 403
 
 
 def test_upload_checks(client: TestClient, root: str) -> None:
@@ -97,7 +97,8 @@ def test_collection_lexicons(
     outsider = token_for(run_cli, "eve")
     assert client.get(url, headers=h(outsider)).status_code == 404
     # service listing does not show collection lexicons
-    assert client.get("/lexicons", headers=h(root)).json()["lexicons"] == []
+    service = client.get("/lexicons", headers=h(root)).json()["lexicons"]
+    assert [e["name"] for e in service] == ["physics"]  # shipped (2.6)
 
 
 def test_collection_profile_selection(client: TestClient, root: str) -> None:

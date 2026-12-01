@@ -1,0 +1,38 @@
+{
+ "same": [
+  ["αs", "α_s", "alpha_s", "$\\alpha_s$", "$\\alpha_{S}$", "\\alpha_s"],
+  ["Z0", "Z⁰", "Z°", "$Z^0$", "$Z^{0}$", "z0"],
+  ["e+e−", "e+e-", "e + e −", "$e^+e^-$", "e^+e^-", "e+ e-", "e- e+"],
+  ["μ+μ−", "mu+mu-", "$\\mu^+\\mu^-$"],
+  ["W+W−", "W+W-", "$W^+W^-$"],
+  ["√s", "√ s", "$\\sqrt{s}$", "sqrt(s)", "sqrt s", "sqrts", "s**(1/2)"],
+  ["pT", "p_T", "$p_T$", "$p_{\\rm T}$", "$p_{\\mathrm{T}}$"],
+  ["mZ", "MZ", "m_Z", "$m_Z$", "$M_{Z}$"],
+  ["sin²θW", "sin2thetaW", "$\\sin^2\\theta_W$"],
+  ["tanβ", "tan β", "tan beta", "$\\tan\\beta$"],
+  ["χ²", "χ2", "chi^2", "$\\chi^2$", "chi2"],
+  ["B0s", "$B^0_s$", "$B_s^0$"],
+  ["W±", "$W^{\\pm}$", "$W^\\pm$"],
+  ["σhad", "$\\sigma_{\\mathrm{had}}$", "sigma_had", "$\\sigma_{had}$"],
+  ["ΓZ", "Γ_Z", "Gamma_Z", "$\\Gamma_Z$"]
+ ],
+ "has": [
+  ["$m_{Z}\\ =\\ 91.1875\\ GeV$", ["mz", "91.1875", "gev"]],
+  ["$$\\frac{d\\sigma}{dp_{T}} \\propto \\alpha_s^2(m_Z)$$", ["sigma", "pt", "alphasx", "mz"]],
+  ["$$\\begin{aligned}\\Gamma_Z&=2.4952\\\\\\sigma^0_{had}&=41.54\\end{aligned}$$", ["gammaz", "sigma0had", "2.4952", "41.54"]],
+  ["the Z° peak at √s = 91.2 GeV", ["the", "z0", "peak", "sqrtsx", "91.2", "gev"]],
+  ["$|V_{cs}|$", ["vcsx"]],
+  ["$\\bar{B}^0$", ["bbar"]],
+  ["$$\\sigma_{hA}=1$h$or$\\tau$$\n\nthe calorimeter text\n\n$$\\Gamma_Z=2$$", ["sigmaha", "calorimeter", "text", "gammaz"]]
+ ],
+ "keep": [
+  "Kalibrierung des Kalorimeters",
+  "the H 0 content of the gas",
+  "Z 0.5 cm from the beam",
+  "a section on the Z-axis",
+  "ET and et",
+  "valable jusquρa une",
+  "line one\nline two\nline three",
+  "$$\nthe calorimeter text between formulas stays\n$$"
+ ]
+}

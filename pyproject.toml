@@ -34,6 +34,7 @@ select = ["E", "W", "F", "I", "B", "UP", "SIM", "RUF", "N", "PT"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/*" = ["RUF001"]  # Greek letters and physics symbols are test data, not typos
+"src/pg_retrieve/normalising/*" = ["RUF001", "RUF002", "RUF003"]  # its subject is such symbols
 
 [tool.mypy]
 strict = true

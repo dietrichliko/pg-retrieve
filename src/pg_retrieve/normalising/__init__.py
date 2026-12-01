@@ -1,11 +1,13 @@
 """Lexical normalisers (docs/spec.md 2.2).
 
 A normaliser maps symbol spellings to one token before the lexical backends see the text.
-The built-in `none` is the identity; `physics` follows with the lexicon port.
+Built-ins: `none`, the identity, and `physics`, driven by a lexicon (2.3).
 """
 
 from __future__ import annotations
 
+import json
+from importlib import resources
 from typing import Any, Protocol
 
 
@@ -18,6 +20,10 @@ class Normaliser(Protocol):
     version: str  # changes whenever the output can change (code or lexicon)
 
     def normalize(self, text: str) -> str: ...
+
+    def split(self, text: str) -> tuple[str, list[str]]:
+        """The prose and the symbol tokens, which bypass the stemmer (2.4)."""
+        ...
 
 
 class NormaliserFactory(Protocol):
@@ -33,6 +39,9 @@ class Identity:
     def normalize(self, text: str) -> str:
         return text
 
+    def split(self, text: str) -> tuple[str, list[str]]:
+        return text, []
+
 
 class IdentityFactory:
     uses_lexicon = False
@@ -41,7 +50,20 @@ class IdentityFactory:
         return Identity()
 
 
-FACTORIES: dict[str, NormaliserFactory] = {"none": IdentityFactory()}
+def _factories() -> dict[str, NormaliserFactory]:
+    from pg_retrieve.normalising.physics import PhysicsFactory
+
+    return {"none": IdentityFactory(), "physics": PhysicsFactory()}
+
+
+FACTORIES: dict[str, NormaliserFactory] = _factories()
+
+
+def shipped(name: str) -> dict[str, Any]:
+    """A data file shipped with the normalisers, such as `physics-lexicon` (2.5, 2.6)."""
+    path = resources.files("pg_retrieve.normalising") / "data" / f"{name}.json"
+    data: dict[str, Any] = json.loads(path.read_text("utf-8"))
+    return data
 
 
 def factory(name: str) -> NormaliserFactory:

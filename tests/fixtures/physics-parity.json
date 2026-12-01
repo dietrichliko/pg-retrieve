@@ -1,0 +1,366 @@
+[
+ [
+  "αs",
+  "alphasx"
+ ],
+ [
+  "α_s",
+  "alphasx"
+ ],
+ [
+  "alpha_s",
+  "alphasx"
+ ],
+ [
+  "$\\alpha_s$",
+  " alphasx "
+ ],
+ [
+  "$\\alpha_{S}$",
+  " alphasx "
+ ],
+ [
+  "\\alpha_s",
+  "\\alphasx"
+ ],
+ [
+  "Z0",
+  "z0"
+ ],
+ [
+  "Z⁰",
+  "z0"
+ ],
+ [
+  "Z°",
+  "z0"
+ ],
+ [
+  "$Z^0$",
+  " z0 "
+ ],
+ [
+  "$Z^{0}$",
+  " z0 "
+ ],
+ [
+  "z0",
+  "z0"
+ ],
+ [
+  "e+e−",
+  "epem"
+ ],
+ [
+  "e+e-",
+  "epem"
+ ],
+ [
+  "e + e −",
+  "epem"
+ ],
+ [
+  "$e^+e^-$",
+  " epem "
+ ],
+ [
+  "e^+e^-",
+  " epem "
+ ],
+ [
+  "e+ e-",
+  "epem"
+ ],
+ [
+  "e- e+",
+  "epem"
+ ],
+ [
+  "μ+μ−",
+  "mupmum"
+ ],
+ [
+  "mu+mu-",
+  "mupmum"
+ ],
+ [
+  "$\\mu^+\\mu^-$",
+  " mupmum "
+ ],
+ [
+  "W+W−",
+  "wpwm"
+ ],
+ [
+  "W+W-",
+  "wpwm"
+ ],
+ [
+  "$W^+W^-$",
+  " wpwm "
+ ],
+ [
+  "√s",
+  "sqrtsx"
+ ],
+ [
+  "√ s",
+  "sqrtsx"
+ ],
+ [
+  "$\\sqrt{s}$",
+  " sqrtsx "
+ ],
+ [
+  "sqrt(s)",
+  "sqrtsx"
+ ],
+ [
+  "sqrt s",
+  "sqrtsx"
+ ],
+ [
+  "sqrts",
+  "sqrtsx"
+ ],
+ [
+  "s**(1/2)",
+  "sqrtsx"
+ ],
+ [
+  "pT",
+  "pt"
+ ],
+ [
+  "p_T",
+  "pt"
+ ],
+ [
+  "$p_T$",
+  " pt "
+ ],
+ [
+  "$p_{\\rm T}$",
+  " pt "
+ ],
+ [
+  "$p_{\\mathrm{T}}$",
+  " pt "
+ ],
+ [
+  "mZ",
+  "mz"
+ ],
+ [
+  "MZ",
+  "mz"
+ ],
+ [
+  "m_Z",
+  "mz"
+ ],
+ [
+  "$m_Z$",
+  " mz "
+ ],
+ [
+  "$M_{Z}$",
+  " mz "
+ ],
+ [
+  "sin²θW",
+  "sin2thetaw"
+ ],
+ [
+  "sin2thetaW",
+  "sin2thetaw"
+ ],
+ [
+  "$\\sin^2\\theta_W$",
+  " sin2thetaw "
+ ],
+ [
+  "tanβ",
+  "tanbeta"
+ ],
+ [
+  "tan β",
+  "tanbeta"
+ ],
+ [
+  "tan beta",
+  "tanbeta"
+ ],
+ [
+  "$\\tan\\beta$",
+  " tanbeta "
+ ],
+ [
+  "χ²",
+  "chi2"
+ ],
+ [
+  "χ2",
+  "chi2"
+ ],
+ [
+  "chi^2",
+  "chi2"
+ ],
+ [
+  "$\\chi^2$",
+  " chi2 "
+ ],
+ [
+  "chi2",
+  "chi2"
+ ],
+ [
+  "B0s",
+  "b0sx"
+ ],
+ [
+  "$B^0_s$",
+  " b0sx "
+ ],
+ [
+  "$B_s^0$",
+  " b0sx "
+ ],
+ [
+  "W±",
+  "wpm"
+ ],
+ [
+  "$W^{\\pm}$",
+  " wpm "
+ ],
+ [
+  "$W^\\pm$",
+  " wpm "
+ ],
+ [
+  "σhad",
+  "sigmahad"
+ ],
+ [
+  "$\\sigma_{\\mathrm{had}}$",
+  " sigmahad "
+ ],
+ [
+  "sigma_had",
+  "sigmahad"
+ ],
+ [
+  "$\\sigma_{had}$",
+  " sigmahad "
+ ],
+ [
+  "ΓZ",
+  "gammaz"
+ ],
+ [
+  "Γ_Z",
+  "gammaz"
+ ],
+ [
+  "Gamma_Z",
+  "gammaz"
+ ],
+ [
+  "$\\Gamma_Z$",
+  " gammaz "
+ ],
+ [
+  "$m_{Z}\\ =\\ 91.1875\\ GeV$",
+  " mz 91.1875 gev "
+ ],
+ [
+  "$$\\frac{d\\sigma}{dp_{T}} \\propto \\alpha_s^2(m_Z)$$",
+  " sigma pt alphasx mz "
+ ],
+ [
+  "$$\\begin{aligned}\\Gamma_Z&=2.4952\\\\\\sigma^0_{had}&=41.54\\end{aligned}$$",
+  " gammaz 2.4952 sigma0had 41.54 "
+ ],
+ [
+  "the Z° peak at √s = 91.2 GeV",
+  "the z0 peak at sqrtsx = 91.2 GeV"
+ ],
+ [
+  "$|V_{cs}|$",
+  " vcsx "
+ ],
+ [
+  "$\\bar{B}^0$",
+  " 0 bbar "
+ ],
+ [
+  "$$\\sigma_{hA}=1$h$or$\\tau$$\n\nthe calorimeter text\n\n$$\\Gamma_Z=2$$",
+  " sigmaha 1 tau \n\nthe calorimeter text\n\n gammaz 2 "
+ ],
+ [
+  "Kalibrierung des Kalorimeters",
+  "Kalibrierung des Kalorimeters"
+ ],
+ [
+  "the H 0 content of the gas",
+  "the H 0 content of the gas"
+ ],
+ [
+  "Z 0.5 cm from the beam",
+  "Z 0.5 cm from the beam"
+ ],
+ [
+  "a section on the Z-axis",
+  "a section on the Z-axis"
+ ],
+ [
+  "ET and et",
+  "ET and et"
+ ],
+ [
+  "valable jusquρa une",
+  "valable jusquρa une"
+ ],
+ [
+  "line one\nline two\nline three",
+  "line one\nline two\nline three"
+ ],
+ [
+  "$$\nthe calorimeter text between formulas stays\n$$",
+  "$$\nthe calorimeter text between formulas stays\n$$"
+ ],
+ [
+  "The excluded regions in the ($m_{\\mathrm{h}}$, tan $\\beta$) plane at low $m_A$.",
+  "The excluded regions in the ( mh , tanbeta ) plane at low  ma ."
+ ],
+ [
+  "Decays B0 → K+π+π− and K+K− pairs; cos θμ- and d cos θγ distributions.",
+  "Decays b0 → K+pippim and kpkm pairs; costhetaμ- and d costhetaγ distributions."
+ ],
+ [
+  "A fit gives $\\alpha_s(M_Z) = 0.118 \\pm 0.003$ from $e^+e^- \\to q\\bar{q}$ events.",
+  "A fit gives  alphasx mz 0.118 0.003  from  epem qbar  events."
+ ],
+ [
+  "$$\\Gamma_{b\\bar b}/\\Gamma_{had} = R_b$$",
+  " gamma gammahad rb bbar "
+ ],
+ [
+  "At √s′ above 180 GeV the W+W− cross-section σWW and sin²θW were measured.",
+  "At sqrtsprimex above 180 GeV the wpwm cross-section sigmaww and sin2thetaw were measured."
+ ],
+ [
+  "The H→τ+τ− channel, tanβ > 30, χ²/ndf = 1.2 and p_T > 5 GeV/c.",
+  "The H→tauptaum channel, tanbeta > 30, chi2/ndf = 1.2 and pt > 5 GeV/c."
+ ],
+ [
+  "Kalibrierung: ET and et, the Z-axis, valable jusquρa une, \\(m_t\\) and \\[\\Delta m_d\\].",
+  "Kalibrierung: ET and et, the Z-axis, valable jusquρa une,  mt  and  delta md ."
+ ],
+ [
+  "line one with αs\nline two with $Z^0$\n\nline four √s",
+  "line one with alphasx\nline two with  z0 \n\nline four sqrtsx"
+ ]
+]
