@@ -98,9 +98,32 @@ in the dataset, read 2026-12-02) qualify the paper's reading:
 - All 58 benchmark questions carry a hand-set `query_type`, and the code routes
   expansion by it, so the routing is given, not predicted.
 - The index was built on CERN EOS (paths in `build_report.json`), and the retrieval
-  benchmark needs no model endpoint. Our first run on a loaded lxplus node stalled in the
-  dense step (many threads busy, likely FAISS and PyTorch thread pools), so the rerun is
-  single-threaded in HTCondor; its numbers are to be added here.
+  benchmark needs no model endpoint.
+
+We reran the retrieval benchmark on 2026-12-02 with their code at commit e2cce2e, their
+published chunks and FAISS index, and the same arguments (`evaluate_agentic.py`, dense
+0.9, lexical 0.1, `--sweep_weights`). The BM25 index was rebuilt from `chunks.json` as
+`build_rag.py` builds it, instead of loading the downloaded pickle. The run took 3 min 20 s
+on one core (HTCondor, about 750 MB of memory). It was single-threaded because a first
+attempt on a loaded lxplus node stalled in the dense step, likely in the FAISS and
+PyTorch thread pools.
+
+The rerun reproduces the published file. Every metric, ranking, chunk id, bootstrap
+interval, p-value and sweep result is identical. Only the dense similarity scores in the
+debug examples differ, by at most 2.4e-7 (float32 rounding). Selected chunk-level
+means, 45 answerable questions:
+
+| Retriever | P@1 | Hit@5 | MRR | gNDCG@5 |
+|---|---|---|---|---|
+| BM25 | 0.222 | 0.467 | 0.351 | 0.122 |
+| Dense | 0.689 | 0.956 | 0.806 | 0.484 |
+| Hybrid (0.9 / 0.1) | 0.756 | 0.956 | 0.843 | 0.510 |
+| `Agentic_Only` | 0.644 | 0.889 | 0.758 | 0.378 |
+| `Policy_Agentic_v2` | 0.711 | 0.911 | 0.803 | 0.428 |
+| `Agentic_v3_HybridProtected` | 0.756 | 0.956 | 0.843 | 0.510 |
+
+The findings above therefore hold for the published artefacts. The reproduction does not
+test the benchmark itself: the hand-set routing and the token overlap remain.
 
 The code differs from the paper: the paper describes LLM prompts for decomposition, the
 code uses keyword rules with hand-written subqueries per topic, and takes the query type
