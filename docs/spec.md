@@ -989,7 +989,28 @@ bodies as these tools (11.7).
   of keyword fields, the range of int and date fields, none for text and persons), the
   alias schemes, and `guidance` (7.5).
 - **Errors** are tool errors whose text starts with the error code (4.4), as for search.
-- **Resources** (4.5) follow in a later step; they read through the same functions.
+- **Resources** (4.5). A document is `pg-retrieve://<collection>/<ref>`, where `ref` is a
+  doc id or an alias (7.4) and the collection is the longest readable collection name
+  that the path starts with, so collection names and DOIs may both contain `/`. The
+  template is `pg-retrieve://{+path}{?lines,section,pages}` with `lines=220-299`,
+  `section=4.2` (a number or a heading title) and `pages=12-13`. A read returns the
+  selected stored text as `text/markdown`, without line numbers, under `mcp.max_chars`,
+  through the same function as `get_document`. A truncated read ends with a comment
+  line `<!-- pg-retrieve: lines a-b of n; continue with ?lines=b+1-c -->`, since a
+  resource has no field for `next`. `resources/list` lists the readable documents by
+  collection and doc id, 100 per page with a cursor, each with its URI, the doc id as
+  name, the title, the summary (7.5) as description, and the MIME type. A missing or
+  unreadable document is the protocol error for invalid parameters, other errors carry
+  the error code of 11.1 in their message.
+- **stdio.** `pg-retrieve mcp` takes the service URL from `PG_RETRIEVE_URL` (or `--url`)
+  and the token from `PG_RETRIEVE_TOKEN` only, never from an argument, so it does not
+  show in process lists. It is a proxy: it connects to the service's MCP endpoint
+  (`--path`, default `/mcp`) with the bearer token, takes over the server's
+  instructions, and forwards `tools/list`, `tools/call`, `resources/list`,
+  `resources/templates/list` and `resources/read` unchanged, so its tools and resources
+  are always those of the service it talks to. It writes nothing but MCP messages to
+  stdout; diagnostics go to stderr. Forwarding the trace context (15.2) follows with the
+  telemetry work.
 
 ## 5. Figures, tables and equations in the chunker
 

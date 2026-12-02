@@ -30,10 +30,22 @@ def main(argv: list[str] | None = None) -> int:
         description="Runs the service with the configuration of PG_RETRIEVE_CONFIG and the "
         "PGR_ overrides; the database from the libpq variables.",
     )
+    mcp = sub.add_parser(
+        "mcp",
+        help="run the MCP server on stdio, as a client of the service",
+        description="Forwards MCP over stdio to the service's MCP endpoint. The URL comes "
+        "from --url or PG_RETRIEVE_URL, the token from PG_RETRIEVE_TOKEN.",
+    )
+    mcp.add_argument("--url", help="the service URL; default PG_RETRIEVE_URL")
+    mcp.add_argument("--path", default="/mcp", help="the MCP endpoint path (default /mcp)")
     auth_cli.add_parser(sub)
     args = parser.parse_args(argv)
     if args.command == "serve":
         return _serve()
+    if args.command == "mcp":
+        from pg_retrieve import mcp_stdio
+
+        return mcp_stdio.main(args.url, args.path)
     if args.command == "auth":
         return auth_cli.run(args)
 

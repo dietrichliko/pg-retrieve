@@ -77,6 +77,51 @@ async def find_document(
     return found[0]
 
 
+async def split_path(conn: AsyncConnection[Any], who: Caller, path: str) -> tuple[str, str]:
+    """`delphi/notes/b-life` as (collection, ref): the longest readable collection name
+    the path starts with, so collections and DOIs may both contain `/` (4.9)."""
+    visible = await auth_store.visible_collections(conn, who)
+    for name in sorted(visible, key=len, reverse=True):
+        if path.startswith(name + "/") and len(path) > len(name) + 1:
+            return name, path[len(name) + 1 :]
+    raise ReadingError(404, "not_found", f"document {path} not found")
+
+
+async def document_page(
+    conn: AsyncConnection[Any], who: Caller, limit: int, cursor: str | None
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Readable documents by collection and doc id, for MCP resources (4.9)."""
+    visible = await auth_store.visible_collections(conn, who)
+    after: list[str] = ["", ""]
+    if cursor:
+        try:
+            raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+            after = [str(x) for x in json.loads(raw)][:2]
+        except (ValueError, TypeError) as exc:
+            raise ReadingError(422, "invalid", "the cursor is not valid") from exc
+    ids = [c.id for c, _ in visible.values()]
+    async with conn.cursor(row_factory=dict_row) as cur:
+        await cur.execute(
+            "SELECT col.name AS collection, d.doc_id, d.title, d.metadata, d.collection_id"
+            " FROM documents d JOIN collections col ON col.id = d.collection_id"
+            " WHERE d.collection_id = ANY(%s) AND (col.name, d.doc_id) > (%s, %s)"
+            " ORDER BY col.name, d.doc_id LIMIT %s",
+            (ids, after[0], after[1], limit + 1),
+        )
+        rows = list(await cur.fetchall())
+    more = len(rows) > limit
+    rows = rows[:limit]
+    profs = {cid: await doc_store.collection_profile(conn, cid) for cid in
+             {int(r["collection_id"]) for r in rows}}  # fmt: skip
+    for r in rows:
+        r["summary"] = _summary(profs[int(r["collection_id"])], r["metadata"])
+    nxt = None
+    if more:
+        last = json.dumps([rows[-1]["collection"], rows[-1]["doc_id"]]).encode()
+        nxt = base64.urlsafe_b64encode(last).decode().rstrip("=")
+    return rows, nxt
+
+
 # reading (4.9) ------------------------------------------------------------------------------
 
 
@@ -89,6 +134,15 @@ class Selector:
     @property
     def given(self) -> int:
         return sum(x is not None for x in (self.lines, self.section, self.pages))
+
+
+def parse_range(value: str, what: str) -> dict[str, int]:
+    """`220-299` or `220` as {from, to} (query parameters and resource URIs)."""
+    first, _, last = value.partition("-")
+    try:
+        return {"from": int(first), "to": int(last or first)}
+    except ValueError as exc:
+        raise ReadingError(422, "invalid", f"{what} is a range such as 12-15") from exc
 
 
 def selector(raw: Mapping[str, Any] | None) -> Selector:
