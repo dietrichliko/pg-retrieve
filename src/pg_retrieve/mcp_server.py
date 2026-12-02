@@ -10,7 +10,7 @@ MCP session lives in a replica (4.2).
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal
 
@@ -19,11 +19,14 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp, StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
 from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from psycopg import AsyncConnection
 from pydantic import Field, ValidationError
+from pydantic_core import to_jsonable_python
 from starlette.datastructures import Headers
 from starlette.types import Receive, Scope, Send
 
 import pg_retrieve
+from pg_retrieve import reading
 from pg_retrieve.api.deps import Service, authenticate, bearer
 from pg_retrieve.auth.model import Caller
 from pg_retrieve.config import McpConfig
@@ -87,7 +90,18 @@ def _error(error: str, message: str, detail: dict[str, Any] | None = None) -> Ca
     return CallToolResult(content=[TextContent(type="text", text=text)], is_error=True)
 
 
-TOOLS = {"search"}  # registered below; the instructions follow this set
+TOOLS = {"search", "list_collections", "list_documents", "outline", "get_document", "get_chunk"}
+"""Registered below; the instructions follow this set."""
+READ_ONLY = ToolAnnotations(read_only_hint=True, open_world_hint=False)
+
+DocId = Annotated[str, Field(description="a document id, or an alias scheme:value")]
+InCollection = Annotated[
+    str | None,
+    Field(description="the document's collection; needed only when the id is in several"),
+]
+IndexName = Annotated[
+    str | None, Field(description="a named index; omit unless an evaluation asks for one")
+]
 
 
 def build(config: McpConfig) -> MCPServer:
@@ -160,13 +174,141 @@ def build(config: McpConfig) -> MCPServer:
             return _error(exc.error, exc.message, exc.detail)
         return _result(out)
 
+    @server.tool(
+        description="The readable collections: description, document count, indexes, the "
+        "filterable fields with example values, alias schemes, and guidance for agents.",
+        annotations=READ_ONLY,
+        structured_output=False,
+    )
+    async def list_collections(
+        ctx: Context,
+        collections: Annotated[
+            list[str] | None, Field(description="names or prefixes such as delphi/*")
+        ] = None,
+    ) -> CallToolResult:
+        async def run(conn: AsyncConnection[Any], svc: Service, who: Caller) -> dict[str, Any]:
+            return {"collections": await reading.list_collections(conn, who, collections)}
+
+        return await _call(ctx, run)
+
+    @server.tool(
+        description="Browse documents without a query: id, title, a one-line summary when the "
+        "collection has one, and listing fields. Filters as in search; sort by doc_id, title "
+        "or a declared field (-field for descending); pass `next` back as cursor.",
+        annotations=READ_ONLY,
+        structured_output=False,
+    )
+    async def list_documents(
+        ctx: Context,
+        collections: Annotated[
+            list[str] | None, Field(description="names or prefixes such as delphi/*")
+        ] = None,
+        filters: dict[str, Any] | None = None,
+        sort: str = "doc_id",
+        fields: list[str] | None = None,
+        limit: Annotated[int, Field(ge=1, le=100)] = 20,
+        cursor: str | None = None,
+    ) -> CallToolResult:
+        async def run(conn: AsyncConnection[Any], svc: Service, who: Caller) -> dict[str, Any]:
+            return await reading.list_documents(
+                conn, who, collections=collections, filters=filters, sort=sort,
+                fields=fields, limit=limit, cursor=cursor,
+            )  # fmt: skip
+
+        return await _call(ctx, run)
+
+    @server.tool(
+        description="The entry point for reading a document: metadata, summary, aliases, and "
+        "the heading tree with section numbers, line and page ranges, sizes and chunk ids. "
+        "Call it before reading a long document.",
+        annotations=READ_ONLY,
+        structured_output=False,
+    )
+    async def outline(
+        ctx: Context, doc_id: DocId, collection: InCollection = None, index: IndexName = None
+    ) -> CallToolResult:
+        async def run(conn: AsyncConnection[Any], svc: Service, who: Caller) -> dict[str, Any]:
+            return await reading.outline(conn, who, doc_id, collection=collection, index=index)
+
+        return await _call(ctx, run)
+
+    @server.tool(
+        description="Read a document's text with line numbers, bounded: give at most one of "
+        "lines ({from, count} or {from, to}), section (a number such as 4.2, or a list of "
+        "heading titles) or pages ({from, to}). A long read is cut at a line; continue with "
+        "the returned `next` selector. Cite the line numbers as shown.",
+        annotations=READ_ONLY,
+        structured_output=False,
+    )
+    async def get_document(
+        ctx: Context,
+        doc_id: DocId,
+        collection: InCollection = None,
+        lines: dict[str, int] | None = None,
+        section: str | list[str] | None = None,
+        pages: dict[str, int] | None = None,
+    ) -> CallToolResult:
+        async def run(conn: AsyncConnection[Any], svc: Service, who: Caller) -> dict[str, Any]:
+            sel = reading.selector({"lines": lines, "section": section, "pages": pages})
+            return await reading.read(
+                conn, who, doc_id, collection=collection, sel=sel,
+                max_chars=svc.config.mcp.max_chars, numbered=True,
+            )  # fmt: skip
+
+        return await _call(ctx, run, text_apart=True)
+
+    @server.tool(
+        description="One chunk by id, with its text, provenance and the ids of the previous "
+        "and next chunk, to read around a search hit.",
+        annotations=READ_ONLY,
+        structured_output=False,
+    )
+    async def get_chunk(
+        ctx: Context,
+        chunk_id: str,
+        index: IndexName = None,
+        fields: list[str] | None = None,
+        text: Literal["full", "snippet"] = "full",
+    ) -> CallToolResult:
+        async def run(conn: AsyncConnection[Any], svc: Service, who: Caller) -> dict[str, Any]:
+            return await reading.get_chunk(
+                conn, who, chunk_id, index=index, fields=fields or [], text=text,
+                snippet_chars=svc.config.search.snippet_chars,
+            )  # fmt: skip
+
+        return await _call(ctx, run)
+
     return server
 
 
-def _result(out: dict[str, Any]) -> CallToolResult:
-    """The body as structured content, and once as compact JSON text for older clients."""
-    text = json.dumps(out, ensure_ascii=False, separators=(",", ":"))
-    return CallToolResult(content=[TextContent(type="text", text=text)], structured_content=out)
+Body = Callable[[AsyncConnection[Any], Service, Caller], Awaitable[dict[str, Any]]]
+
+
+async def _call(ctx: Context, run: Body, *, text_apart: bool = False) -> CallToolResult:
+    """One tool call: the caller, a connection, and errors as tool errors (4.4)."""
+    svc, who = _state(ctx)
+    try:
+        async with svc.pool.connection() as conn:
+            out = await run(conn, svc, who)
+    except ScopeError as exc:
+        return _error(exc.error, exc.message, exc.detail)
+    return _result(out, text_apart=text_apart)
+
+
+def _result(out: dict[str, Any], *, text_apart: bool = False) -> CallToolResult:
+    """The body as structured content, and once as compact JSON text for older clients.
+
+    Values are serialised as FastAPI does for the HTTP twin (datetimes in ISO form). With
+    `text_apart`, the document text follows the JSON as its own block, unescaped.
+    """
+    body: dict[str, Any] = to_jsonable_python(out)
+    head = {k: v for k, v in body.items() if k != "text"} if text_apart else body
+    blocks = [
+        TextContent(type="text", text=json.dumps(head, ensure_ascii=False, separators=(",", ":")))
+    ]
+    if text_apart:
+        blocks.append(TextContent(type="text", text=str(body.get("text", ""))))
+    return CallToolResult(content=blocks, structured_content=body)
 
 
 class Endpoint:

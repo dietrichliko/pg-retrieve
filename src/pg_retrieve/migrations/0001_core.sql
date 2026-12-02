@@ -150,6 +150,7 @@ CREATE TABLE documents (
     n_lines        integer NOT NULL,
     n_chars        integer NOT NULL,
     n_pages        integer,
+    outline        jsonb NOT NULL DEFAULT '[]',   -- the heading tree (4.9)
     origin         text NOT NULL CHECK (origin IN ('ingest', 'api')),
     created_by     bigint REFERENCES principals,
     created_at     timestamptz NOT NULL DEFAULT now(),

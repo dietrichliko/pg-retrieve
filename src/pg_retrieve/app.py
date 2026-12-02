@@ -29,6 +29,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 import pg_retrieve
 from pg_retrieve import embedding, mcp_server, registry
 from pg_retrieve.api import documents, errors, indexes
+from pg_retrieve.api import reading as reading_api
 from pg_retrieve.api import registry as registry_api
 from pg_retrieve.api import search as search_api
 from pg_retrieve.api.deps import CallerDep, Service, ServiceDep
@@ -121,6 +122,7 @@ def create_app(
     app.include_router(indexes.router)
     app.include_router(registry_api.router)
     app.include_router(search_api.router)
+    app.include_router(reading_api.router)
     app.router.routes.append(Route(config.mcp.path, endpoint=mcp_endpoint))
     app.include_router(router)
 

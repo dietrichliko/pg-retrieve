@@ -141,6 +141,7 @@ def validate_profile(body: dict[str, Any], service: bool) -> list[str]:
             problems.append(f"fields.{name}: type must be one of {', '.join(FIELD_TYPES)}")
         elif set(spec) - {"type", "from"} or not isinstance(spec.get("from", ""), str):
             problems.append(f"fields.{name}: only 'type' and a 'from' path")
+    problems += _listing_problems(body.get("listing"), fields)
     aliases = body.get("aliases", {})
     if not isinstance(aliases, dict):
         return [*problems, "aliases: must be a mapping"]
@@ -163,6 +164,23 @@ def validate_profile(body: dict[str, Any], service: bool) -> list[str]:
                     problems.append(msg)
                 continue
             problems.append(f"{where}: unknown step {step!r}")
+    return problems
+
+
+def _listing_problems(listing: Any, fields: dict[str, Any]) -> list[str]:
+    """7.5: `listing.fields` names declared fields, `listing.summary` is a metadata path."""
+    if listing is None:
+        return []
+    if not isinstance(listing, dict) or set(listing) - {"fields", "summary"}:
+        return ["listing: only 'fields' and 'summary'"]
+    problems: list[str] = []
+    names = listing.get("fields", [])
+    if not _is_str_list(names):
+        problems.append("listing.fields: must be a list of field names")
+    else:
+        problems += [f"listing.fields: {n} is not declared" for n in names if n not in fields]
+    if not isinstance(listing.get("summary", ""), str):
+        problems.append("listing.summary: must be a metadata path")
     return problems
 
 

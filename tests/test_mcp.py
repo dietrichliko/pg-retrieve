@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from helpers import Cli, h, token_for
 from test_search_legs import COLL, MODEL, corpus, embedders  # noqa: F401 (fixtures)
 
-from pg_retrieve.mcp_server import instructions
+from pg_retrieve.mcp_server import TOOLS, instructions
 
 VERSION = "2025-06-18"
 HEADERS = {"accept": "application/json, text/event-stream", "mcp-protocol-version": VERSION}
@@ -64,11 +64,13 @@ def test_initialize_and_list(client: TestClient, root: str) -> None:
     assert "Write separate `lex`" in info["instructions"]
     assert info["instructions"].endswith("Collections hold DELPHI notes.")
     tools = rpc(client, root, "tools/list").json()["result"]["tools"]
-    assert [t["name"] for t in tools] == ["search"]
-    assert tools[0]["annotations"]["readOnlyHint"] is True
+    by_name = {t["name"]: t for t in tools}
+    assert set(by_name) == TOOLS
+    assert all(t["annotations"]["readOnlyHint"] is True for t in tools)
     assert {"query", "lex", "vec", "filters", "fields", "text"} <= set(
-        tools[0]["inputSchema"]["properties"]
+        by_name["search"]["inputSchema"]["properties"]
     )
+    assert "Call `outline` before reading" in info["instructions"]
 
 
 @pytest.mark.db

@@ -911,6 +911,86 @@ already in the DELPHI wiki remain valid.
 - The stdio server is a client of the HTTP service, so there is one place that holds
   database credentials.
 
+### 4.9 Reading tools, made precise
+
+Written 2026-12-02 for the implementation; the HTTP endpoints of 11.2 return the same
+bodies as these tools (11.7).
+
+- **Which document.** `outline` and `get_document` take `doc_id` (an id or an alias,
+  7.4) and an optional `collection`. Without it the id is looked up in every readable
+  collection; an id found in several is the error `ambiguous`, listing them. Search hits
+  carry the collection, so an agent following a hit can always pass it.
+- **Line ranges.** `lines` is `{"from": n, "count": c}` or `{"from": n, "to": m}`, 1-based
+  and inclusive, over the lines of the stored file including its frontmatter (4.6). A
+  range past the end is cut to the end; a `from` past the end is an error naming
+  `total_lines`.
+- **Sections.** `section` is a number (`"4.2"`, matched with or without a trailing dot)
+  or a heading path (a list of titles from the top, compared case-insensitively after
+  trimming, with or without the section number: `2 Results` or `Results`). A string that is not a number of the outline is tried as a one-element
+  path when exactly one heading has that title. A section includes its subsections. A
+  miss is an error that lists the section numbers, or the top-level titles when the
+  document has no numbers (4.7).
+- **Pages.** `pages` is `{"from": p, "to": q}`. The range is the text from the start of
+  page `p` to the start of page `q + 1` (or the end), widened to whole lines. A document
+  without a `pages` map (10.7) gives the error `no_pages`.
+- **Cap.** A read returns at most `max_chars` characters of the stored text (default
+  `mcp.max_chars`, 12,000; the HTTP parameter may lower it, never raise it beyond
+  1,000,000), ending at a line boundary. When the selection is longer, the response
+  carries `next`, a `lines` selector for the rest of the selection, and `truncated:
+  true`. A single line longer than the cap is cut at the cap and marked `line_cut:
+  true`; `next` then starts at the following line. A read always returns at least one
+  line.
+- **Without a selector** `get_document` reads from line 1 under the cap. The HTTP
+  `GET /collections/{c}/documents/{ref}` without a selector or `max_chars` keeps
+  returning the whole document with its metadata, which ingest clients and packages use.
+- **Numbered text.** The MCP tool returns the text with each line prefixed by its number
+  and a tab (`220\t...`), so a citation can point inside the range; the HTTP endpoint
+  does so with `numbered=true` (default false). The cap counts the stored text, not the
+  prefixes. Besides the structured content, the tool's text content is the body without
+  `text` as compact JSON, followed by the numbered text as a block of its own, so a
+  model reads the document unescaped.
+- **Response of a read.** The citation fields of 4.6 (`collection`, `doc_id`, `title`,
+  `version`, `lines` as read, `pages` of those lines or `null`, `heading_path` at the
+  first line), `total_lines`, `text`, `truncated`, `next`.
+- **Outline.** Computed by the chunker's structure pass with its default options when a
+  document is written, and stored with the document version (`documents.outline`, 9.2),
+  so it is independent of the index. Each node has `number` (or `null`), `title`,
+  `level`, `lines`, `pages` (or `null`), `chars` (its length including subsections) and
+  `children`. Text before the first heading, after the frontmatter, is a node with
+  `title` `null` and level 0 when it is not blank. The chunk ids are those of the chosen
+  index (default or named, `ready`, served version, 9.3) whose span overlaps the node's
+  own text before its first subsection, so a chunk appears under the section it reads,
+  not under every ancestor. Besides the tree: `metadata` (lists longer than 10 items
+  are cut to 10 and reported as `{"first": [...], "count": n}`), `aliases`,
+  `summary` (7.5), `total_lines`, `total_chars`, `total_pages`, the index used, and the
+  provenance `origin`, `created_by`, `created_at`, `updated_by`, `updated_at` (principal
+  names). Token labels are not stored with documents and are not reported.
+- **`get_chunk`** takes `chunk_id`, optional `index`, `fields` and `text` (`full`,
+  default, or `snippet`: the first `search.snippet_chars` of the chunk). It looks the id
+  up in the named index, or in the default index of each readable collection, among the
+  served versions. The response has the citation fields with `chunk_id` and `index`, the
+  chunk's text from the stored Markdown as in 13.9, `prev` and `next` (the neighbouring
+  chunk ids in the same index and version, or `null`) and the requested `fields`. An id
+  found only in `chunk_history` of a readable collection is the error `superseded` (HTTP
+  410) with the document id, the version it came from, the current `version` and the
+  lines it covered (11.4); otherwise `not_found`.
+- **`list_documents`** takes `collections`, `filters` (7.3, as in search), `sort`,
+  `fields`, `limit` (default 20, at most 100) and `cursor`. `sort` is `doc_id` (default),
+  `title` or a declared `int`, `date` or `keyword` field, with a leading `-` for
+  descending; documents without the field sort last; ties go to collection and doc id.
+  Each entry has `collection`, `doc_id`, `title`, `summary` when the profile names one,
+  and `fields`: the requested ones, or else those of the profile's `listing.fields`
+  (7.5), or else none. The cursor is opaque and continues the same request; a changed
+  collection between pages may shift entries by a few, which an agent browsing can
+  accept.
+- **`list_collections`** returns per readable collection: `name`, `description`,
+  `role`, `documents` (count), the default index and every index with its status,
+  `fields` (each declared field with its type and examples: the 5 most frequent values
+  of keyword fields, the range of int and date fields, none for text and persons), the
+  alias schemes, and `guidance` (7.5).
+- **Errors** are tool errors whose text starts with the error code (4.4), as for search.
+- **Resources** (4.5) follow in a later step; they read through the same functions.
+
 ## 5. Figures, tables and equations in the chunker
 
 ### 5.1 Purpose
@@ -1093,6 +1173,7 @@ A profile is a JSON object:
   "fields":    { "<name>": {"type": "...", "from": "<path>"}, ... },      // 7.3
   "aliases":   { "<scheme>": {"from": "<path>", "normalise": [...]}, ... },// 7.4
   "search":    { "expand_prompt": "<name>", "guidance": "<text>" },     // optional, 7.5
+  "listing":   { "fields": ["<field>", ...], "summary": "<path>" },     // optional, 7.5
   "wiki":      { ... }   // optional, read only by pg-retrieve-wiki
 }
 ```
@@ -1212,6 +1293,12 @@ of the profile carries it:
 - A search whose collections name the same prompt expands with it; collections that
   disagree, or name none, use `search.expand.prompt`. The response states the prompt
   name and version used (13.3).
+
+**Listings (decided 2026-12-02).** The optional `listing` part says what
+`list_documents` shows without a `fields` request: `fields`, declared field names, and
+`summary`, a metadata path (as `from` in 7.3) to a one-line description, cut to 300
+characters at a word boundary. The `scientific` profile lists `year`, `kind` and
+`languages` and takes the summary from `card.summary` (appendix A).
 
 ### 7.6 Decisions taken
 
@@ -1562,7 +1649,7 @@ version. Written 2026-11-28; everything here is "decided here, change if wrong".
 ```
 documents(id, collection_id, doc_id, title, text, frontmatter jsonb, metadata jsonb,
           version, metadata_hash, source jsonb NULL, pages jsonb NULL,
-          n_lines, n_chars, n_pages NULL,
+          n_lines, n_chars, n_pages NULL, outline jsonb,      -- outline: 4.9
           origin {ingest,api}, created_by, created_at, updated_by, updated_at,
           UNIQUE (collection_id, doc_id))
 document_aliases(document_id, scheme, value)             -- 7.4
@@ -2031,7 +2118,7 @@ owns the text of a document, and metadata comes from the same job or through it.
 | Area | Endpoint | Role |
 |---|---|---|
 | Identity | `GET /me`, `GET/POST /me/tokens`, `DELETE /me/tokens/{id}` (1.7) | any |
-| Collections | `GET /collections`, `POST /collections`, `GET/PATCH/DELETE /collections/{c}` | read / service admin / admin |
+| Collections | `GET /collections` (`detail=true`: as MCP `list_collections`, 4.9), `POST /collections`, `GET/PATCH/DELETE /collections/{c}` | read / service admin / admin |
 | Grants | `GET/POST/DELETE /collections/{c}/grants` (1.7) | admin |
 | | `GET/POST/DELETE /grants` (all grants, prefix patterns) | service admin |
 | Profiles, lexicons | `/profiles`, `/lexicons`, `/collections/{c}/profiles`, `/collections/{c}/lexicons` (2.6, 7.2) | read / admin |
@@ -2042,6 +2129,7 @@ owns the text of a document, and metadata comes from the same job or through it.
 | | `PUT`, `DELETE /collections/{c}/documents/{doc_id}` (10.2) | write |
 | | `POST /collections/{c}/documents:delete`, `POST /collections/{c}/diff` (10.5) | write |
 | Chunks | `POST /collections/{c}/indexes/{index}/chunks` (10.4), `POST /collections/{c}/indexes/{index}:retry` (10.3) | write |
+| | `POST /documents:list` (the body of the MCP `list_documents`, 4.9) | read |
 | | `GET /chunks/{chunk_id}?index=` (11.4) | read |
 | Search | `POST /search` (11.3) | read |
 | Packages | `POST /resolve`, `POST /visible`, `GET /changes` (11.5) | read |
@@ -3242,6 +3330,7 @@ Measured on 2026-11-19:
     "data_years":     {"type": "keyword[]", "from": "card.data_years"},
     "title":          {"type": "text"}
   },
+  "listing": {"fields": ["year", "kind", "languages"], "summary": "card.summary"},
   "aliases": {
     "doi":     {"from": "doi",            "normalise": ["trim", "lower", "strip_prefix:https://doi.org/"]},
     "arxiv":   {"from": "arxiv",          "normalise": ["trim", "lower", "strip_prefix:arxiv:", "replace:v[0-9]+$:"]},

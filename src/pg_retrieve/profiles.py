@@ -37,6 +37,7 @@ BUILTIN: dict[str, dict[str, Any]] = {
             "data_years": {"type": "keyword[]", "from": "card.data_years"},
             "title": {"type": "text"},
         },
+        "listing": {"fields": ["year", "kind", "languages"], "summary": "card.summary"},
         "aliases": {
             "doi": {"from": "doi", "normalise": ["trim", "lower", "strip_prefix:https://doi.org/"]},
             "arxiv": {
