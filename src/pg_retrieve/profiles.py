@@ -81,7 +81,7 @@ def _keyword(v: Any) -> str | None:
     return None
 
 
-def _coerce(kind: str, v: Any) -> tuple[Any, bool]:
+def coerce(kind: str, v: Any) -> tuple[Any, bool]:
     """(value, ok) for one declared type."""
     match kind:
         case "keyword":
@@ -147,7 +147,7 @@ def derive(profile: dict[str, Any], metadata: dict[str, Any]) -> Derived:
         raw = lookup(metadata, spec.get("from", name))
         if raw is None:
             continue
-        value, ok = _coerce(spec["type"], raw)
+        value, ok = coerce(spec["type"], raw)
         if ok:
             out.fields[name] = value
         else:

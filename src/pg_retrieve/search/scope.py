@@ -1,0 +1,104 @@
+"""What a search covers: readable collections, their indexes, the filters (docs/spec.md 13.2)."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from psycopg import AsyncConnection
+
+from pg_retrieve.auth import store as auth_store
+from pg_retrieve.auth.model import Caller, matches
+from pg_retrieve.documents.store import collection_profile
+from pg_retrieve.indexes.store import Index, IndexingError, by_id
+from pg_retrieve.indexes.store import get as get_index
+from pg_retrieve.search.filters import FilterError, Predicate, compile_filters
+
+
+class ScopeError(Exception):
+    def __init__(self, status: int, error: str, message: str, **detail: Any) -> None:
+        super().__init__(message)
+        self.status = status
+        self.error = error
+        self.message = message
+        self.detail = detail
+
+
+@dataclass(frozen=True)
+class Target:
+    """One collection and the index that answers for it."""
+
+    collection_id: int
+    collection: str
+    index: Index
+    profile: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Scope:
+    targets: list[Target]
+    filter: Predicate
+
+
+async def resolve(
+    conn: AsyncConnection[Any],
+    caller: Caller,
+    collections: Sequence[str] | None,
+    index: str | None,
+    filters: Mapping[str, Any] | None,
+) -> Scope:
+    visible = await auth_store.visible_collections(conn, caller)
+    if collections:
+        names: list[str] = []
+        for pattern in collections:
+            found = [n for n in visible if matches(pattern, n)]
+            if not found and not pattern.endswith("/*"):
+                raise ScopeError(404, "not_found", f"collection {pattern} not found")
+            names += [n for n in found if n not in names]
+    else:
+        names = list(visible)
+
+    targets: list[Target] = []
+    not_ready: list[str] = []
+    for name in names:
+        coll, _ = visible[name]
+        if index is None:
+            found_index = await _default(conn, coll.id)
+        else:
+            try:
+                found_index = await get_index(conn, coll.id, index)
+            except IndexingError:
+                not_ready.append(f"{name}: no index {index}")
+                continue
+        if found_index.status != "ready":
+            not_ready.append(f"{name}: index {found_index.name} is {found_index.status}")
+            continue
+        targets.append(Target(coll.id, name, found_index, await collection_profile(conn, coll.id)))
+    if not_ready:
+        raise ScopeError(422, "index_not_ready", "an index is not ready", problems=not_ready)
+
+    declared: dict[str, str] = {}
+    for t in targets:
+        for field, spec in t.profile.get("fields", {}).items():
+            kind = str(spec.get("type"))
+            if declared.setdefault(field, kind) != kind:
+                raise ScopeError(
+                    422, "invalid_filter", f"{field}: declared with different types in scope"
+                )
+    try:
+        predicate = compile_filters(filters, declared, [t.profile for t in targets])
+    except FilterError as exc:
+        raise ScopeError(422, "invalid_filter", str(exc)) from exc
+    return Scope(targets, predicate)
+
+
+async def _default(conn: AsyncConnection[Any], collection_id: int) -> Index:
+    cur = await conn.execute(
+        "SELECT default_index_id FROM collections WHERE id = %s", (collection_id,)
+    )
+    row = await cur.fetchone()
+    found = await by_id(conn, int(row[0])) if row and row[0] is not None else None
+    if found is None:
+        raise ScopeError(500, "no_default_index", "the collection has no default index")
+    return found

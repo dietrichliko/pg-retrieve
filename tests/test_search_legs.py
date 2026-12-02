@@ -1,0 +1,281 @@
+"""The search legs against a small collection (docs/spec.md 13.2 to 13.5)."""
+
+from __future__ import annotations
+
+import math
+import re
+import zlib
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+from helpers import Cli, h, token_for
+from psycopg import AsyncConnection
+
+from pg_retrieve.auth import store as auth_store
+from pg_retrieve.config import EmbeddingModel
+from pg_retrieve.indexes import queue
+from pg_retrieve.normalising import Normaliser
+from pg_retrieve.search import legs, lexquery
+from pg_retrieve.search import scope as scope_mod
+from pg_retrieve.search.scope import ScopeError
+
+pytestmark = pytest.mark.db
+
+COLL = "delphi/notes"
+DIM = 32
+MODEL: dict[str, Any] = {
+    "backend": "openai",
+    "endpoint": "gw",
+    "model": "bow",
+    "repository": "test/bow",
+    "revision": "1",
+    "dimension": DIM,
+    "max_input_tokens": 8192,
+    "document_prefix": "passage: ",
+    "query_prefix": "query: ",
+}
+
+DOCS: dict[str, tuple[str, dict[str, Any]]] = {
+    "b-life": (
+        "# B lifetime\n\nThe b quark lifetime measured with $\\alpha_s$ corrections.\n",
+        {"year": 1995, "kind": "note", "card": {"topics": ["b physics", "lifetimes"]},
+         "doi": "10.1000/ABC"},
+    ),
+    "charm": (
+        "# Charm\n\nThe charm quark lifetime measured at the Z0 peak.\n",
+        {"year": 1997, "kind": "paper", "card": {"topics": ["charm", "lifetimes"]}},
+    ),
+    "alphas": (
+        "# Strong coupling\n\nαs from event shapes at √s = 91 GeV.\n",
+        {"year": 1999, "kind": "thesis", "card": {"topics": ["qcd"]},
+         "title": "Strong coupling from event shapes",
+         "authors": ["A. One", "B. Two", "C. Three"]},
+    ),
+}  # fmt: skip
+
+
+class BagOfWords:
+    """Deterministic vectors: hashed word counts, so shared words mean similar vectors."""
+
+    def __init__(self) -> None:
+        self.fingerprint = EmbeddingModel.model_validate(MODEL).fingerprint
+        self.dimension = DIM
+        self.batch_size = 8
+        self.document_prefix = MODEL["document_prefix"]
+        self.query_prefix = MODEL["query_prefix"]
+        self.available = True
+
+    async def embed(self, texts: Sequence[str]) -> list[list[float]]:
+        out = []
+        for t in texts:
+            v = [0.0] * DIM
+            for w in re.findall(r"[a-z]{3,}", t.lower()):
+                if w not in ("passage", "query", "the"):
+                    v[zlib.crc32(w.encode()) % DIM] += 1.0
+            n = math.sqrt(sum(x * x for x in v)) or 1.0
+            out.append([x / n for x in v])
+        return out
+
+
+@pytest.fixture
+def embedders() -> dict[str, Any]:
+    return {"bow": BagOfWords()}
+
+
+@pytest.fixture
+def config_overrides() -> dict[str, Any]:
+    return {
+        "models": {"endpoints": {"gw": {"base_url": "http://unused"}}, "embedding": {"bow": MODEL}},
+        "index": {
+            "defaults": {"embedding": "bow", "normaliser": "physics", "lexicon": "physics@latest"}
+        },
+    }
+
+
+@pytest.fixture
+def corpus(client: TestClient, root: str) -> str:
+    r = client.post(
+        "/collections", json={"name": COLL, "profile": "scientific@latest"}, headers=h(root)
+    )
+    assert r.status_code == 201, r.text
+    for doc_id, (text, meta) in DOCS.items():
+        put(client, root, doc_id, text, meta)
+    drain(client)
+    return root
+
+
+def put(client: TestClient, token: str, doc_id: str, text: str, meta: dict[str, Any]) -> None:
+    r = client.put(
+        f"/collections/{COLL}/documents/{doc_id}",
+        json={"text": text, "metadata": meta},
+        headers=h(token),
+    )
+    assert r.status_code == 200, r.text
+
+
+def drain(client: TestClient) -> None:
+    svc = client.app.state.service  # type: ignore[attr-defined]
+    assert client.portal is not None
+    while client.portal.call(queue.work_once, svc.pool, svc.config, svc.embedders):
+        pass
+
+
+Body = Callable[[AsyncConnection[Any], scope_mod.Scope], Awaitable[Any]]
+
+
+def in_scope(
+    client: TestClient,
+    token: str,
+    body: Body,
+    *,
+    collections: list[str] | None = None,
+    index: str | None = None,
+    filters: dict[str, Any] | None = None,
+) -> Any:
+    svc = client.app.state.service  # type: ignore[attr-defined]
+
+    async def run() -> Any:
+        async with svc.pool.connection() as conn:
+            who = await auth_store.authenticate(conn, token, svc.config.auth, svc.static_groups)
+            assert who is not None
+            sc = await scope_mod.resolve(conn, who, collections, index, filters)
+            return await body(conn, sc)
+
+    assert client.portal is not None
+    return client.portal.call(run)
+
+
+def lex(client: TestClient, token: str, text: str, **kw: Any) -> list[str]:
+    svc = client.app.state.service  # type: ignore[attr-defined]
+
+    async def body(conn: AsyncConnection[Any], sc: scope_mod.Scope) -> list[str]:
+        t = sc.targets[0]
+        from pg_retrieve.indexes.store import normaliser_for
+
+        norm: Normaliser = await normaliser_for(conn, t.index)
+        res = await legs.lexical(
+            conn, svc.config, t.index, lexquery.build(norm, text), sc.filter, 10
+        )
+        return await doc_ids(conn, [x.document_id for x in res.hits])
+
+    return list(in_scope(client, token, body, **kw))
+
+
+def vec(client: TestClient, token: str, text: str, **kw: Any) -> tuple[list[str], bool]:
+    svc = client.app.state.service  # type: ignore[attr-defined]
+
+    async def body(conn: AsyncConnection[Any], sc: scope_mod.Scope) -> tuple[list[str], bool]:
+        t = sc.targets[0]
+        qv = await legs.QueryVectors(10).get(svc.embedders["bow"], text)
+        res = await legs.vector(conn, svc.config, t.index, qv, sc.filter, 10)
+        return await doc_ids(conn, [x.document_id for x in res.hits]), res.exact
+
+    out: tuple[list[str], bool] = in_scope(client, token, body, **kw)
+    return out
+
+
+async def doc_ids(conn: AsyncConnection[Any], ids: list[int]) -> list[str]:
+    cur = await conn.execute(
+        "SELECT d.doc_id FROM unnest(%s::bigint[]) WITH ORDINALITY AS x(id, n)"
+        " JOIN documents d ON d.id = x.id ORDER BY x.n",
+        (ids,),
+    )
+    return [str(r[0]) for r in await cur.fetchall()]
+
+
+# lexical leg --------------------------------------------------------------------------------
+
+
+def test_lexical_terms_phrases_and_exclusions(client: TestClient, corpus: str) -> None:
+    assert lex(client, corpus, "charm") == ["charm"]
+    assert sorted(lex(client, corpus, "lifetimes")) == ["b-life", "charm"]  # stemmed
+    assert lex(client, corpus, "lifetime -charm") == ["b-life"]
+    assert lex(client, corpus, '"charm quark"') == ["charm"]
+    assert lex(client, corpus, '"quark charm"') == []  # order matters in a phrase
+    assert lex(client, corpus, 'lifetime -"charm quark"') == ["b-life"]
+    assert lex(client, corpus, "the of") == []  # stopwords only: no query, no error
+
+
+def test_lexical_symbols_meet_their_spellings(client: TestClient, corpus: str) -> None:
+    for spelling in ("alpha_s", "αs", "$\\alpha_{S}$"):
+        assert sorted(lex(client, corpus, spelling)) == ["alphas", "b-life"], spelling
+    assert lex(client, corpus, "sqrt(s)") == ["alphas"]
+    assert lex(client, corpus, "Z°") == ["charm"]
+    assert lex(client, corpus, "alpha") == []  # the symbol is not its base word
+
+
+def test_filters(client: TestClient, corpus: str) -> None:
+    def f(**filters: Any) -> list[str]:
+        return sorted(lex(client, corpus, "lifetime OR coupling OR αs", filters=filters))
+
+    assert f(year={"from": 1996}) == ["alphas", "charm"]
+    assert f(year=[1995, 1999]) == ["alphas", "b-life"]
+    assert f(kind="note") == ["b-life"]
+    assert f(topics="lifetimes") == ["b-life", "charm"]
+    assert f(topics={"all": ["charm", "lifetimes"]}) == ["charm"]
+    assert f(authors={"max_len": 2}) == ["b-life", "charm"]  # no authors counts as 0
+    assert f(title="coupl") == ["alphas"]
+    assert f(alias="doi:10.1000/abc") == ["b-life"]  # normalised as at write time
+    for bad in ({"nope": 1}, {"authors": "One"}, {"year": "x"}, {"kind": {"from": 1}}):
+        with pytest.raises(ScopeError) as info:
+            lex(client, corpus, "lifetime", filters=bad)
+        assert info.value.status == 422, bad
+
+
+def test_only_the_served_version_is_searched(client: TestClient, corpus: str) -> None:
+    put(client, corpus, "charm", "# Quarkonia\n\nA new text about bottomonium.\n", {"year": 1997})
+    # the embedding index keeps serving the old version until the new one has vectors
+    assert lex(client, corpus, "charm") == ["charm"]
+    assert lex(client, corpus, "bottomonium") == []
+    drain(client)
+    assert lex(client, corpus, "charm") == []
+    assert lex(client, corpus, "bottomonium") == ["charm"]
+
+
+# vector leg ---------------------------------------------------------------------------------
+
+
+def test_vector_leg_hnsw_and_exact(client: TestClient, corpus: str) -> None:
+    hits, exact = vec(client, corpus, "charm quark lifetime peak")
+    assert hits[0] == "charm"
+    assert not exact
+    hits, exact = vec(client, corpus, "charm quark lifetime peak", filters={"year": [1995]})
+    assert (hits, exact) == (["b-life"], True)
+
+
+EXACT_OFF: dict[str, Any] = {
+    "models": {"endpoints": {"gw": {"base_url": "http://unused"}}, "embedding": {"bow": MODEL}},
+    "index": {
+        "defaults": {"embedding": "bow", "normaliser": "physics", "lexicon": "physics@latest"}
+    },
+    "search": {"vec": {"exact_max": 0}},  # HNSW with the iterative scan even with a filter
+}
+
+
+@pytest.mark.parametrize("config_overrides", [EXACT_OFF])
+def test_vector_leg_iterative_scan_with_a_filter(client: TestClient, corpus: str) -> None:
+    hits, exact = vec(client, corpus, "charm quark lifetime peak", filters={"year": [1995]})
+    assert (hits, exact) == (["b-life"], False)
+
+
+# scope ------------------------------------------------------------------------------------
+
+
+def test_scope(client: TestClient, corpus: str, run_cli: Cli) -> None:
+    async def names(conn: AsyncConnection[Any], sc: scope_mod.Scope) -> list[str]:
+        return [t.collection for t in sc.targets]
+
+    assert in_scope(client, corpus, names, collections=["delphi/*"]) == [COLL]
+    assert in_scope(client, corpus, names, collections=["other/*"]) == []
+    with pytest.raises(ScopeError) as info:
+        in_scope(client, corpus, names, collections=["missing"])
+    assert info.value.status == 404
+    with pytest.raises(ScopeError) as info:
+        in_scope(client, corpus, names, index="nope")
+    assert info.value.status == 422
+    outsider = token_for(run_cli, "eve")
+    assert in_scope(client, outsider, names) == []
+    with pytest.raises(ScopeError):
+        in_scope(client, outsider, names, collections=[COLL])  # unreadable is nonexistent
