@@ -204,7 +204,8 @@ The core comes first: v1 needs it implemented before anything else can be tested
 
 - Python ≥ 3.12 with `uv`, FastAPI (served by Uvicorn), psycopg 3 (async, with
   `psycopg_pool`), the pgvector Python adapter, the official `mcp` SDK (its built-in
-  FastMCP API, not the separate FastMCP 2 package) and Pydantic for schemas.
+  high-level API, `MCPServer` since mcp 2 where it replaced `FastMCP`, not the separate
+  FastMCP 2 package) and Pydantic for schemas.
 - OpenTelemetry (API, SDK, OTLP over HTTP) for traces and metrics, with the GenAI
   conventions; ids and numbers only unless content capture is switched on (spec 15).
 - Configuration with Pydantic models and PyYAML (`docs/spec.md` section 14; pydantic-settings

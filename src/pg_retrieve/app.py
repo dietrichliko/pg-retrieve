@@ -23,10 +23,11 @@ from opentelemetry.propagate import extract
 from opentelemetry.trace import SpanKind, Status, StatusCode
 from psycopg import sql
 from psycopg_pool import AsyncConnectionPool, PoolTimeout
+from starlette.routing import Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 import pg_retrieve
-from pg_retrieve import embedding, registry
+from pg_retrieve import embedding, mcp_server, registry
 from pg_retrieve.api import documents, errors, indexes
 from pg_retrieve.api import registry as registry_api
 from pg_retrieve.api import search as search_api
@@ -67,6 +68,7 @@ def create_app(
         raise RuntimeError(f"auth providers not implemented yet: {', '.join(missing)}")
     static = StaticSource.from_config(config.auth)
     models = embedders if embedders is not None else embedding.build(config)
+    mcp_endpoint = mcp_server.Endpoint(mcp_server.build(config.mcp), config.mcp)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -94,7 +96,8 @@ def create_app(
         checks = asyncio.create_task(_check_models(models))
         log.info("started", extra={"version": pg_retrieve.__version__})
         try:
-            yield
+            async with mcp_endpoint.manager.run():
+                yield
         finally:
             stop.set()
             checks.cancel()
@@ -118,6 +121,7 @@ def create_app(
     app.include_router(indexes.router)
     app.include_router(registry_api.router)
     app.include_router(search_api.router)
+    app.router.routes.append(Route(config.mcp.path, endpoint=mcp_endpoint))
     app.include_router(router)
 
     @app.get("/health")
