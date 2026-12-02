@@ -2178,7 +2178,8 @@ Each hit carries the fields of 4.6 and 4.4, the score components of 13.9 (`lex` 
 its ranker, `vector`, `rrf`, `rerank`, `final`) and the requested `fields`. The response states the index used, whether
 expansion and reranking ran, which legs ran, and the time each stage took. The same two
 parameters are added to the MCP `search` and `get_chunk` tools. A request may switch each
-stage (`mode`, `expand`, `expand_hits`, `rerank`, `lex_ranker`, 13.1), which is what the
+stage (`mode`, `expand`, `expand_hits`, `rerank`, `lex_ranker`, 13.1) and tune fusion
+(`leg_weights`, `protect`, 13.6), which is what the
 evaluation uses (CLAUDE.md). The pipeline behind it is section 13.
 
 ### 11.4 Chunks and stale ids
@@ -2672,6 +2673,8 @@ switchable per request so the evaluation can compare them (CLAUDE.md):
 | `rerank` | true, false | `search.rerank.enabled` |
 | `expand_hits` | true, false | false |
 | `lex_ranker` | `ts_rank_cd`, `bm25` | `lexical.ranker` (6.2) |
+| `leg_weights` | `{lex, vec}`, each > 0 and at most 10 | `search.rrf.leg_weights` (13.6) |
+| `protect` | 0 to `limit_max` | `search.rrf.protect_k` (13.6) |
 | `explain` | true, false | false: when true, every hit also reports its rank in each list |
 
 ### 13.2 Scope
@@ -2775,11 +2778,20 @@ One ranked list per vector query and index.
 Reciprocal Rank Fusion over all lists of 13.4 and 13.5:
 
 ```
-rrf(c) = Σ over lists l containing c   w_l / (k + rank_l(c))
+rrf(c) = Σ over lists l containing c   W_leg(l) · w_l / (k + rank_l(c))
 ```
 
 - `k` is `search.rrf.k` (default 60); `w_l` is the weight of the list's query (13.3);
   ranks start at 1.
+- **Leg weights.** `W_leg(l)` is the weight of the list's leg, from the request parameter
+  `leg_weights` `{lex, vec}` or `search.rrf.leg_weights` (default 1 and 1, which is plain
+  RRF). It lets the evaluation sweep the balance of the legs per request, without a
+  redeploy. A weight must be greater than 0 and at most 10, otherwise 422; a leg is
+  switched off with `mode`, never with weight 0, so the response always says which legs
+  ran. The response states the leg weights used. Origin: the weighted RRF of
+  arXiv:2606.10381, which found dense 0.9, lexical 0.1 best on its corpus; that corpus
+  had no normaliser and 2,500-character chunks, so it says nothing about the default
+  here.
 - Lists of different indexes and models fuse on ranks alone, so a search over
   collections with different embedding models is well defined.
 - With `mode` `lex` or `vec`, only that leg's lists are fused, so the result still
@@ -2798,6 +2810,21 @@ rrf(c) = Σ over lists l containing c   w_l / (k + rank_l(c))
   `max(search.fuse_k, limit)` are taken (default 30). Applying the per-document limit
   here, not after the cut, keeps a long document from crowding out the candidates of
   others before rerank sees them.
+- **Protected original.** Expanded queries can drift from what was asked. With `protect`
+  = p > 0 (request parameter, default `search.rrf.protect_k`, 0 = off), the lists of the
+  original query alone are fused as above, and the top p chunks of that fusion (with the
+  per-document limit) are protected: they come first in the candidate order, in their
+  order there, and the cut fills the remaining places from the full fusion, skipping
+  them. A protected chunk is therefore always a candidate, and without rerank keeps its
+  place at the top of the result; rerank orders all candidates alike, protected or not,
+  since it scores against the original query. Every chunk keeps its `rrf` score from the
+  full fusion, and a protected one carries `protected: true`, so without rerank the
+  order can differ from `rrf`. Protection applies only when expansion added queries
+  (13.3) and is a no-op otherwise: agent queries have no original to protect when
+  `query` is absent, and with `query` given the agent chose its queries itself. `p`
+  larger than `max(search.fuse_k, limit)` is cut to it. Origin: the hybrid-protected
+  retriever of arXiv:2606.10381, which keeps the top 5 of the original query and lets
+  subquery results compete only for the rest.
 
 ### 13.7 Hit expansion
 
@@ -2859,8 +2886,8 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
   those of the plan's lexical queries and the original query,
   without exclusions, and at least 3 characters long; phrases are tried before terms.
 - **Fields of a hit.** Those of 4.4 and 4.6, the requested `fields` (11.3), and the score
-  components: `lex` (with `lex_ranker`), `vector`, `rrf`, `rerank`, `final`, and with
-  `explain` the rank in each list.
+  components: `lex` (with `lex_ranker`), `vector`, `rrf`, `rerank`, `final`, `protected`
+  when set (13.6), and with `explain` the rank in each list.
 - **Response.** Besides the hits: for each collection the index used with its
   fingerprint; the queries that ran per leg, expanded ones included, so the evaluation
   sees what was searched; the status of expansion, hit expansion and rerank (`off`,
@@ -2891,7 +2918,9 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
 ### 13.11 Open points
 
 1. **Weights and sizes.** `k` 60, the original weight 2, `lex_k`, `vec_k` 50 and `fuse_k`
-   30 follow qmd; the evaluation sets them.
+   30 follow qmd; the evaluation sets them, and the leg weights (default 1 and 1) and
+   `protect_k` (default 0) with them. Whether protection still helps once rerank is on is
+   for the evaluation to show; if not, it may become a rerank-off option only.
 2. **Rerank prompt and blend.** The prompt, the 0 to 10 fallback and the position
    weights need the gateway test of `top_logprobs` (CLAUDE.md todo) and the evaluation.
 3. **Exact search threshold.** `search.vec.exact_max` is a guess; measure exact against
@@ -3085,7 +3114,7 @@ search:
   snippet_chars: 300
   max_per_doc: 3
   limit_max: 50
-  rrf: {k: 60, top_bonus: 0}
+  rrf: {k: 60, top_bonus: 0, leg_weights: {lex: 1, vec: 1}, protect_k: 0}
   vec: {ef_search: 100, max_scan_tuples: 20000, exact_max: 5000}
   expand:
     enabled: false
