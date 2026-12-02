@@ -57,3 +57,35 @@ daemon mode, nothing more.
 ## hybrid-rag and pg-hybrid-search
 
 Not yet verified against their repositories. Add findings here when checked.
+
+## Agentic hybrid RAG for muon-collider literature (arXiv:2606.10381)
+
+R. Jiang et al., "Agentic hybrid RAG for evidence-grounded muon collider analysis",
+JINST 21 (2026) P11041, doi:10.1088/1748-0221/21/11/P11041. Code (MIT):
+github.com/AItutorialjrb/RAG_muon_JINST; corpus, indexes and benchmarks:
+huggingface.co/datasets/Ruobingjiang/AI_muon_collider_RAG. Paper and code read
+2026-12-02 (code at commit e2cce2e).
+
+Python prototype over 219 papers (5,813 chunks), everything in memory:
+
+- Chunks of 2,500 characters with 250 overlap; no headings, no page provenance.
+- BM25 with `rank_bm25` and a regex tokenizer, no normalisation; all-MiniLM-L6-v2
+  (384 dimensions) in a flat FAISS index.
+- Weighted RRF, k 60, dense 0.9 and lexical 0.1, chosen by a sweep.
+- "Agentic" expansion: query type and domain tags, subqueries searched with the hybrid
+  retriever and merged by RRF. The top 5 of the original query are protected; subquery
+  results compete for the remaining places, ordered by a lexical-overlap blend or a
+  cross-encoder.
+- Answers and judging by GPT-OSS-120B.
+
+Reported: hybrid barely beats dense (MRR 0.84 against 0.81, BM25 alone 0.35); the
+agentic step raises key-point coverage of answers from 55% to 79% (40 questions); the
+best retriever did not give the best answers.
+
+The code differs from the paper: the paper describes LLM prompts for decomposition, the
+code uses keyword rules with hand-written subqueries per topic, and takes the query type
+from the benchmark annotation when present. The agentic gains may not transfer.
+
+Taken over: per-leg weights in fusion and protection of the original query's top hits
+(`docs/spec.md` 13.6), both off by default until the evaluation decides. Their 0.9/0.1
+balance says little about ours, given their unnormalised BM25 over long chunks.
