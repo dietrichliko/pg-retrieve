@@ -49,24 +49,32 @@ async def connection(svc: ServiceDep) -> AsyncIterator[AsyncConnection[Any]]:
 ConnDep = Annotated[AsyncConnection[Any], Depends(connection)]
 
 
-def _bearer(request: Request) -> str | None:
-    value = request.headers.get("authorization", "")
+def bearer(headers: Mapping[str, str]) -> str | None:
+    value = headers.get("authorization", "")
     scheme, _, token = value.partition(" ")
     if scheme.lower() != "bearer" or not token.strip():
         return None
     return token.strip()
 
 
+async def authenticate(
+    svc: Service, conn: AsyncConnection[Any], token: str | None
+) -> Caller | None:
+    """The caller a bearer token identifies; providers are tried in order (1.3)."""
+    if token is None:
+        return None
+    for provider in svc.config.auth.providers:
+        found = None
+        if provider == "token":
+            found = await store.authenticate(conn, token, svc.config.auth, svc.static_groups)
+        if found is not None:
+            return found
+    return None
+
+
 async def caller(request: Request, svc: ServiceDep, conn: ConnDep) -> Caller:
-    """The authenticated caller; 401 otherwise. Providers are tried in order (1.3)."""
-    token = _bearer(request)
-    found: Caller | None = None
-    if token is not None:
-        for provider in svc.config.auth.providers:
-            if provider == "token":
-                found = await store.authenticate(conn, token, svc.config.auth, svc.static_groups)
-            if found is not None:
-                break
+    """The authenticated caller; 401 otherwise."""
+    found = await authenticate(svc, conn, bearer(request.headers))
     if found is None:
         raise unauthenticated()
     span = trace.get_current_span()

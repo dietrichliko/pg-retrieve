@@ -744,9 +744,15 @@ CLI, never on MCP.
 
 ### 4.2 Transports and authentication
 
-- **Streamable HTTP**, mounted in the service at `/mcp`. The bearer token from the
-  request identifies the principal. `Origin` and `Host` are validated against config, as
-  qmd does against DNS rebinding.
+- **Streamable HTTP**, mounted in the service at `mcp.path` (default `/mcp`). The bearer
+  token from the request identifies the principal through the same providers as the HTTP
+  API (1.3); without a valid one the endpoint answers 401 before any MCP message is
+  read. `Host` and `Origin` are validated against `mcp.allowed_hosts` and
+  `mcp.allowed_origins`, as qmd does against DNS rebinding; empty lists switch the check
+  off, which is safe because every request needs the bearer token anyway. The transport
+  is stateless with JSON responses: no MCP session lives in a replica, so any replica
+  can answer any request (CLAUDE.md "no local state"). The read-only tools need no
+  server-to-client messages, which is what stateful sessions would add.
 - **stdio**, started as `pg-retrieve mcp`, for local agent harnesses. It talks to a
   remote service over HTTP with the token from `PG_RETRIEVE_TOKEN` and the URL from
   `PG_RETRIEVE_URL`. It never opens the database itself.
@@ -770,12 +776,14 @@ without a project file:
   sentence) queries; use `query` only for a plain question.
 - Cite as `[[<doc_id>]]` with section, lines or pages, exactly as returned.
 
-Enabled packages append their own instructions (section 8).
+Enabled packages append their own instructions (section 8). Lines about tools that are
+not registered are left out, so the instructions never point at a tool the server
+lacks.
 
 The text is generic. Guidance for one collection comes from its profile and is
 returned by `list_collections`, never added here (7.5). Per-deployment additions (for DELPHI: the collection descriptions,
 id formats, the preference for journal versions) come from config, so the DELPHI
-specifics never sit in code.
+specifics never sit in code: `mcp.instructions` is appended to the generic text.
 
 ### 4.4 Tools
 
@@ -804,8 +812,11 @@ No parameters.
 | `limit` | int | default 10, max 50 |
 | `max_per_doc` | int | default 3 (13.9) |
 
-The evaluation switches of 13.1 (`expand`, `expand_hits`, `lex_ranker`, `explain`) are
-accepted too; the tool description says to leave them unset.
+The evaluation switches of 13.1 (`expand`, `expand_hits`, `lex_ranker`, `explain`) and
+the parameters `fields` and `text` of 11.3 are accepted too; the tool description says
+to leave the switches unset. The tool returns the body of `POST /search` (11.3, 13.9) as
+structured content, so the two cannot drift; an error is a tool error whose text starts
+with the error code of 11.1 (`invalid_filter: ...`).
 
 At least one of `query`, `lex`, `vec` is required. Each hit returns the chunk id, document
 id, title, collection, heading path, line range, page range, a snippet, and the score
@@ -2994,6 +3005,9 @@ search:
 mcp:
   path: /mcp
   max_chars: 12000
+  allowed_hosts: []                   # Host values accepted on the endpoint; empty: no check
+  allowed_origins: []                 # Origin values accepted; empty: no check
+  instructions: ""                    # appended to the generic server instructions (4.3)
 
 telemetry:                            # section 15; the exporter uses the OTEL_* variables
   capture_content: false              # query and prompt text in spans and logs (15.5)

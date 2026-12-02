@@ -379,8 +379,11 @@ class SearchConfig(Section):
 
 
 class McpConfig(Section):
-    path: str = "/mcp"
+    path: str = Field("/mcp", pattern=r"^/[A-Za-z0-9/_-]*$")
     max_chars: int = Field(12000, ge=1)
+    allowed_hosts: list[str] = []
+    allowed_origins: list[str] = []
+    instructions: str = ""
 
 
 class TelemetryConfig(Section):
