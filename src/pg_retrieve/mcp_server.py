@@ -14,11 +14,21 @@ from collections.abc import Awaitable, Callable, Sequence
 from types import SimpleNamespace
 from typing import Annotated, Any, Literal
 
+from mcp.server.context import ServerRequestContext
 from mcp.server.mcpserver import Context, MCPServer
-from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.exceptions import ResourceError, ResourceNotFoundError, ToolError
 from mcp.server.streamable_http_manager import StreamableHTTPASGIApp, StreamableHTTPSessionManager
 from mcp.server.transport_security import TransportSecuritySettings
-from mcp.types import CallToolResult, TextContent, ToolAnnotations
+from mcp.shared.exceptions import MCPError
+from mcp.types import (
+    INVALID_PARAMS,
+    CallToolResult,
+    ListResourcesResult,
+    PaginatedRequestParams,
+    Resource,
+    TextContent,
+    ToolAnnotations,
+)
 from psycopg import AsyncConnection
 from pydantic import Field, ValidationError
 from pydantic_core import to_jsonable_python
@@ -75,7 +85,10 @@ def instructions(tools: set[str], extra: str = "") -> str:
 
 
 def _state(ctx: Context) -> tuple[Service, Caller]:
-    request = ctx.request_context.request
+    return _state_of(ctx.request_context.request)
+
+
+def _state_of(request: Any) -> tuple[Service, Caller]:
     state = getattr(request, "scope", {}).get("state", {})
     svc, who = state.get("pg_retrieve.service"), state.get("pg_retrieve.caller")
     if svc is None or who is None:  # never reached through the endpoint wrapper
@@ -104,8 +117,41 @@ IndexName = Annotated[
 ]
 
 
+class _Server(MCPServer):
+    """`resources/list` per caller and paginated; the SDK lists only registered resources."""
+
+    page_size = 100
+
+    async def _handle_list_resources(
+        self, ctx: ServerRequestContext[Any], params: PaginatedRequestParams | None
+    ) -> ListResourcesResult:
+        svc, who = _state_of(ctx.request)
+        cursor = params.cursor if params is not None else None
+        try:
+            async with svc.pool.connection() as conn:
+                rows, nxt = await reading.document_page(conn, who, self.page_size, cursor)
+        except ScopeError as exc:
+            raise MCPError(code=INVALID_PARAMS, message=f"{exc.error}: {exc.message}") from exc
+        return ListResourcesResult(
+            resources=[
+                Resource(
+                    uri=f"{SCHEME}://{r['collection']}/{r['doc_id']}",
+                    name=r["doc_id"],
+                    title=r["title"],
+                    description=r["summary"],
+                    mime_type="text/markdown",
+                )
+                for r in rows
+            ],
+            next_cursor=nxt,
+        )
+
+
+SCHEME = "pg-retrieve"
+
+
 def build(config: McpConfig) -> MCPServer:
-    server: MCPServer = MCPServer(
+    server: MCPServer = _Server(
         name="pg-retrieve",
         version=pg_retrieve.__version__,
         instructions=instructions(TOOLS, config.instructions),
@@ -277,6 +323,48 @@ def build(config: McpConfig) -> MCPServer:
             )  # fmt: skip
 
         return await _call(ctx, run)
+
+    @server.resource(
+        SCHEME + "://{+path}{?lines,section,pages}",
+        name="document",
+        title="A document of a readable collection",
+        description="pg-retrieve://<collection>/<doc_id or alias>, optionally with "
+        "?lines=220-299, ?section=4.2 or ?pages=12-13; reads are capped and say how to "
+        "continue in a closing comment line.",
+        mime_type="text/markdown",
+    )
+    async def document(
+        path: str, ctx: Context, lines: str = "", section: str = "", pages: str = ""
+    ) -> str:
+        svc, who = _state(ctx)
+        try:
+            async with svc.pool.connection() as conn:
+                collection, ref = await reading.split_path(conn, who, path)
+                raw: dict[str, Any] = {}
+                if lines:
+                    raw["lines"] = reading.parse_range(lines, "lines")
+                if section:
+                    raw["section"] = section
+                if pages:
+                    raw["pages"] = reading.parse_range(pages, "pages")
+                out = await reading.read(
+                    conn, who, ref, collection=collection, sel=reading.selector(raw),
+                    max_chars=svc.config.mcp.max_chars,
+                )  # fmt: skip
+        except ScopeError as exc:
+            text = f"{exc.error}: {exc.message}"
+            if exc.status == 404:
+                raise ResourceNotFoundError(text) from exc
+            raise ResourceError(text) from exc
+        text = str(out["text"])
+        if out["next"] is not None:
+            a, b = out["lines"]
+            nxt = out["next"]["lines"]
+            text += (
+                f"\n<!-- pg-retrieve: lines {a}-{b} of {out['total_lines']}; "
+                f"continue with ?lines={nxt['from']}-{nxt['to']} -->"
+            )
+        return text
 
     return server
 

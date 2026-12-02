@@ -173,15 +173,6 @@ async def get_outline(
         raise service_error(exc) from exc
 
 
-def _range(value: str, what: str) -> dict[str, int]:
-    """`220-299` or `220` as {from, to}."""
-    first, _, last = value.partition("-")
-    try:
-        return {"from": int(first), "to": int(last or first)}
-    except ValueError as exc:
-        raise ApiError(422, "invalid", f"{what} is a range such as 12-15") from exc
-
-
 @router.get("/collections/{name:path}/documents/{ref:path}")  # DOIs contain "/"
 async def get_document(
     name: str,
@@ -197,14 +188,14 @@ async def get_document(
 ) -> dict[str, Any]:
     """The whole document with its metadata, or a bounded read with a selector (4.9)."""
     if lines or section or pages or max_chars:
-        raw: dict[str, Any] = {}
-        if lines:
-            raw["lines"] = _range(lines, "lines")
-        if section:
-            raw["section"] = section[0] if len(section) == 1 else section
-        if pages:
-            raw["pages"] = _range(pages, "pages")
         try:
+            raw: dict[str, Any] = {}
+            if lines:
+                raw["lines"] = reading.parse_range(lines, "lines")
+            if section:
+                raw["section"] = section[0] if len(section) == 1 else section
+            if pages:
+                raw["pages"] = reading.parse_range(pages, "pages")
             return await reading.read(
                 conn,
                 who,
