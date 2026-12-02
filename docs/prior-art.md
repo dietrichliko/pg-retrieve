@@ -82,6 +82,26 @@ Reported: hybrid barely beats dense (MRR 0.84 against 0.81, BM25 alone 0.35); th
 agentic step raises key-point coverage of answers from 55% to 79% (40 questions); the
 best retriever did not give the best answers.
 
+Their published retrieval results (`data/eval/eval_results_agentic_retrieval_FULL.json`
+in the dataset, read 2026-12-02) qualify the paper's reading:
+
+- Hybrid against dense is not significant: paired randomisation test on gNDCG@5,
+  p = 0.056; bootstrap 95% intervals overlap almost fully (P@1 0.62–0.87 against
+  0.56–0.82), with 45 answerable questions.
+- Expansion without protection is significantly worse than hybrid: gNDCG@5 0.378
+  (`Agentic_Only`, p = 0.0006) and 0.428 (`Policy_Agentic_v2`, p = 0.017) against 0.510.
+- The protected version equals hybrid exactly on every chunk-level metric (p = 1.0), by
+  construction: it keeps the hybrid top 5, and the metrics look at the top 5. Any answer
+  gain from expansion comes from ranks 6 to 10, which the retrieval metrics do not see.
+- Their own leakage diagnostic: on average 68% of a question's tokens occur in its
+  best-matching gold chunk, which favours lexical matching.
+- All 58 benchmark questions carry a hand-set `query_type`, and the code routes
+  expansion by it, so the routing is given, not predicted.
+- The index was built on CERN EOS (paths in `build_report.json`), and the retrieval
+  benchmark needs no model endpoint. Our first run on a loaded lxplus node stalled in the
+  dense step (many threads busy, likely FAISS and PyTorch thread pools), so the rerun is
+  single-threaded in HTCondor; its numbers are to be added here.
+
 The code differs from the paper: the paper describes LLM prompts for decomposition, the
 code uses keyword rules with hand-written subqueries per topic, and takes the query type
 from the benchmark annotation when present. The agentic gains may not transfer.
