@@ -279,3 +279,74 @@ def test_scope(client: TestClient, corpus: str, run_cli: Cli) -> None:
     assert in_scope(client, outsider, names) == []
     with pytest.raises(ScopeError):
         in_scope(client, outsider, names, collections=[COLL])  # unreadable is nonexistent
+
+
+# POST /search (11.3, 13.6, 13.9) ----------------------------------------------------------
+
+
+def search(client: TestClient, token: str, **body: Any) -> Any:
+    return client.post("/search", json=body, headers=h(token))
+
+
+def test_search_hybrid(client: TestClient, corpus: str) -> None:
+    r = search(client, corpus, query="charm quark lifetime", explain=True)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    top = body["hits"][0]
+    assert (top["doc_id"], top["collection"], top["index"]) == ("charm", COLL, "default")
+    assert top["lines"][0] <= top["snippet"]["lines"][0] <= top["snippet"]["lines"][1]
+    assert "charm" in top["snippet"]["text"].lower()
+    s = top["scores"]
+    assert s["lex"] > 0
+    assert s["vector"] > 0
+    assert s["rerank"] is None
+    assert s["lex_ranker"] == "ts_rank_cd"
+    assert s["final"] == s["rrf"]
+    assert {x["leg"] for x in top["ranks"]} == {"lex", "vec"}
+    assert body["legs"] == {"lex": "ok", "vec": "ok"}
+    assert body["queries"]["lex"] == [{"text": "charm quark lifetime", "weight": 2.0,
+                                       "source": "original"}]  # fmt: skip
+    assert body["indexes"][COLL]["fingerprint"]
+    assert body["stages"] == {"expansion": "off", "hit_expansion": "off", "rerank": "off"}
+    assert set(body["timings_ms"]) >= {"scope", "embed", "legs", "fuse", "results", "total"}
+    assert len({h_["doc_id"] for h_ in body["hits"]}) == len(body["hits"])  # one chunk each
+
+
+def test_search_modes_and_agent_queries(client: TestClient, corpus: str) -> None:
+    body = search(client, corpus, query="lifetime", mode="lex").json()
+    assert body["legs"] == {"lex": "ok", "vec": "off"}
+    assert all(x["scores"]["vector"] is None for x in body["hits"])
+    body = search(client, corpus, vec=["strong coupling event shapes"], mode="vec").json()
+    assert body["hits"][0]["doc_id"] == "alphas"
+    assert body["hits"][0]["scores"]["lex"] is None
+    r = search(client, corpus, lex=["lifetime"], mode="vec")
+    assert (r.status_code, r.json()["error"]) == (422, "nothing_to_search")
+    body = search(client, corpus, lex=["lifetime"], vec=["b quark"],
+                  filters={"kind": "note"}).json()  # fmt: skip
+    assert [x["doc_id"] for x in body["hits"]] == ["b-life"]
+
+
+def test_search_fields_text_and_stages(client: TestClient, corpus: str) -> None:
+    body = search(client, corpus, lex=["αs"], fields=["year", "source"], text="full",
+                  rerank=True, expand=True).json()  # fmt: skip
+    hit = next(x for x in body["hits"] if x["doc_id"] == "alphas")
+    assert hit["fields"] == {"year": 1999, "source": None}
+    assert hit["text"].startswith("# Strong coupling")
+    assert "snippet" not in hit
+    assert body["stages"]["rerank"] == "unavailable"
+    assert body["stages"]["expansion"] == "off"  # agent queries are never expanded
+    r = search(client, corpus, query="x", fields=["nope"])
+    assert (r.status_code, r.json()["error"]) == (422, "invalid_field")
+    assert search(client, corpus, query="x", limit=51).status_code == 422
+    assert search(client, corpus, hyde="only a passage").status_code == 422
+    assert client.post("/search", json={"query": "x"}).status_code == 401
+
+
+def test_search_without_the_model(client: TestClient, corpus: str) -> None:
+    client.app.state.service.embedders["bow"].available = False  # type: ignore[attr-defined]
+    body = search(client, corpus, query="charm lifetime").json()
+    assert body["legs"]["vec"] == "failed"
+    assert body["vector_unavailable"] == {COLL: "model bow is not available"}
+    assert body["hits"][0]["doc_id"] == "charm"  # the lexical leg alone
+    r = search(client, corpus, query="charm", mode="vec")
+    assert (r.status_code, r.json()["error"]) == (503, "model_unavailable")

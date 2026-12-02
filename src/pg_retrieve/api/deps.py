@@ -16,6 +16,7 @@ from pg_retrieve.auth import store
 from pg_retrieve.auth.model import Caller
 from pg_retrieve.config import Config
 from pg_retrieve.embedding import Embedder
+from pg_retrieve.search.legs import QueryVectors
 from pg_retrieve.telemetry import Telemetry
 
 
@@ -28,6 +29,7 @@ class Service:
     pool: AsyncConnectionPool
     static_groups: store.StaticSource | None
     embedders: Mapping[str, Embedder] = field(default_factory=dict)
+    query_vectors: QueryVectors = field(default_factory=lambda: QueryVectors(0))
 
 
 def service(request: Request) -> Service:

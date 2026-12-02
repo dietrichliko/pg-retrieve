@@ -363,6 +363,7 @@ class SearchCacheConfig(Section):
 class SearchConfig(Section):
     timeout_ms: int = Field(15000, ge=1)
     db_timeout_ms: int = Field(5000, ge=1)
+    leg_concurrency: int = Field(4, ge=1)
     original_weight: float = Field(2.0, ge=0)
     lex_k: int = Field(50, ge=1)
     vec_k: int = Field(50, ge=1)

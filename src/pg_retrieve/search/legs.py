@@ -189,18 +189,22 @@ async def _eligible(conn: AsyncConnection[Any], index: Index, predicate: Predica
 
 
 class QueryVectors:
-    """Query embeddings with the model's query prefix, cached by fingerprint and text."""
+    """Query embeddings, cached by fingerprint, prefix and text.
+
+    The prefix is the model's query prefix, or its document prefix for a `hyde` passage.
+    """
 
     def __init__(self, size: int) -> None:
         self.size = size
-        self.cache: OrderedDict[tuple[str, str], list[float]] = OrderedDict()
+        self.cache: OrderedDict[tuple[str, str, str], list[float]] = OrderedDict()
 
-    async def get(self, embedder: Embedder, text: str) -> list[float]:
-        key = (embedder.fingerprint, text)
+    async def get(self, embedder: Embedder, text: str, *, passage: bool = False) -> list[float]:
+        prefix = embedder.document_prefix if passage else embedder.query_prefix
+        key = (embedder.fingerprint, prefix, text)
         if key in self.cache:
             self.cache.move_to_end(key)
             return self.cache[key]
-        vec = (await embedder.embed([embedder.query_prefix + text]))[0]
+        vec = (await embedder.embed([prefix + text]))[0]
         if self.size:
             self.cache[key] = vec
             while len(self.cache) > self.size:
