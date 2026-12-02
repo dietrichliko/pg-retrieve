@@ -1,0 +1,92 @@
+"""Reciprocal Rank Fusion of the leg lists, and the cut for the next stages (docs/spec.md 13.6).
+
+    rrf(c) = Σ over lists l containing c   w_l / (k + rank_l(c))
+
+Lists of different indexes and models fuse on ranks alone. Ties go to the better best
+rank in any list, then to the chunk id, so the order is reproducible.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
+from typing import Literal
+
+from pg_retrieve.search.legs import Hit
+
+Leg = Literal["lex", "vec"]
+
+
+@dataclass(frozen=True)
+class RankedList:
+    """One leg's list for one query and one collection."""
+
+    leg: Leg
+    query: str
+    collection: str
+    weight: float
+    hits: Sequence[Hit]
+
+
+@dataclass(frozen=True)
+class ListRank:
+    """Where a fused chunk stood in one list (for `explain`)."""
+
+    leg: Leg
+    query: str
+    collection: str
+    rank: int
+    score: float
+
+
+@dataclass
+class Fused:
+    row_id: int
+    chunk_id: str
+    document_id: int
+    collection: str
+    rrf: float = 0.0
+    lex: float | None = None  # the best lexical score over the lexical lists
+    vector: float | None = None  # the best similarity over the vector lists
+    best_rank: int = 0
+    ranks: list[ListRank] = field(default_factory=list)
+
+
+def fuse(lists: Iterable[RankedList], k: int, top_bonus: float = 0.0) -> list[Fused]:
+    """All chunks of all lists, in fused order."""
+    out: dict[int, Fused] = {}
+    for lst in lists:
+        for hit in lst.hits:
+            f = out.get(hit.row_id)
+            if f is None:
+                f = out[hit.row_id] = Fused(
+                    hit.row_id, hit.chunk_id, hit.document_id, lst.collection, best_rank=hit.rank
+                )
+            f.rrf += lst.weight / (k + hit.rank)
+            f.best_rank = min(f.best_rank, hit.rank)
+            if lst.leg == "lex":
+                f.lex = hit.score if f.lex is None else max(f.lex, hit.score)
+            else:
+                f.vector = hit.score if f.vector is None else max(f.vector, hit.score)
+            f.ranks.append(ListRank(lst.leg, lst.query, lst.collection, hit.rank, hit.score))
+    if top_bonus:
+        for f in out.values():
+            if f.best_rank == 1:
+                f.rrf += top_bonus
+            elif f.best_rank <= 3:
+                f.rrf += 0.4 * top_bonus
+    return sorted(out.values(), key=lambda f: (-f.rrf, f.best_rank, f.chunk_id))
+
+
+def cut(fused: Iterable[Fused], max_per_doc: int, n: int) -> list[Fused]:
+    """The first `n` in fused order, at most `max_per_doc` from one document."""
+    taken: list[Fused] = []
+    per_doc: dict[int, int] = {}
+    for f in fused:
+        if len(taken) >= n:
+            break
+        if per_doc.get(f.document_id, 0) >= max_per_doc:
+            continue
+        per_doc[f.document_id] = per_doc.get(f.document_id, 0) + 1
+        taken.append(f)
+    return taken

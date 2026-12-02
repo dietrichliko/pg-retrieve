@@ -810,7 +810,8 @@ accepted too; the tool description says to leave them unset.
 At least one of `query`, `lex`, `vec` is required. Each hit returns the chunk id, document
 id, title, collection, heading path, line range, page range, a snippet, and the score
 components (`bm25`, `vector`, `rrf`, `rerank`). The response names the index used and
-whether expansion and reranking ran.
+whether expansion and reranking ran. The score components are named as in 13.9 (`lex`
+with its ranker, `vector`, `rrf`, `rerank`, `final`).
 
 **`list_documents`** — browse without a query. Parameters `collections`, `filters`,
 `sort` (`year`, `title`), `limit`, `cursor`. Returns id, title, year, kind, language,
@@ -2053,8 +2054,8 @@ resolve 8.8 item 8:
 | `fields` | profile or metadata field names to return with each hit (`rights`, `source`, `year`); only declared fields or `source` are accepted. Default none |
 | `text` | `snippet` (default) or `full`: the whole chunk text in the hit |
 
-Each hit carries the fields of 4.6 and 4.4, the score components (`bm25`, `vector`,
-`rrf`, `rerank`) and the requested `fields`. The response states the index used, whether
+Each hit carries the fields of 4.6 and 4.4, the score components of 13.9 (`lex` with
+its ranker, `vector`, `rrf`, `rerank`, `final`) and the requested `fields`. The response states the index used, whether
 expansion and reranking ran, which legs ran, and the time each stage took. The same two
 parameters are added to the MCP `search` and `get_chunk` tools. A request may switch each
 stage (`mode`, `expand`, `expand_hits`, `rerank`, `lex_ranker`, 13.1), which is what the
@@ -2585,8 +2586,12 @@ The plan is the list of queries each leg runs. Every query carries a weight for 
   unknown lines are ignored. Results are cached by backend, model, prompt version and
   query. A timeout (`search.expand.timeout_ms`, default 3000) or a parse failure falls
   back to the original query alone, and the response says `expansion: failed`.
-- **Limits.** At most 4 `lex` and 4 `vec` queries, each at most 1,000 characters; more is
-  a 422 error.
+- **Limits.** At most 4 `lex` and 4 `vec` queries; `query` and each `lex` and `vec` query
+  at most 1,000 characters, `hyde` at most 4,000; more is a 422 error. `mode` decides
+  which legs run: a request whose queries all go to a leg the mode switches off is a 422
+  error (`nothing_to_search`).
+- **Duplicates.** A query text that occurs twice for one leg (the original repeated as a
+  `lex` query, say) runs once, with the larger weight.
 - **Lexical syntax.** In a lexical query, text in double quotes is a phrase, and a term
   with a leading `-` is excluded. Phrases and exclusions restrict the candidates
   (`tsv @@`) without adding to the score (6.4); the remaining terms are ORed and scored.
@@ -2596,8 +2601,15 @@ The plan is the list of queries each leg runs. Every query carries a weight for 
   tsvector (2.4); it then requires all its tokens. An excluded phrase excludes the
   phrase, an excluded term any of its tokens. A query of stopwords only finds nothing.
 - **Vector queries** are embedded with the model's query prefix (CLAUDE.md "Task
-  prompts"), once per distinct embedding fingerprint among the indexes in scope. Query
-  embeddings are cached by fingerprint and text.
+  prompts"), once per distinct embedding fingerprint among the indexes in scope. A
+  `hyde` passage is a hypothetical document, so it takes the document prefix. Query
+  embeddings are cached by fingerprint, prefix and text.
+- **Embedding failure.** Embedding the queries is a model stage (13.10). If it fails for
+  a model, or the index has no embedding or its model is not available with the index's
+  fingerprint, the vector lists of the indexes using that model are left out, and the
+  response says so per collection. In `hybrid` mode the search goes on with the lists
+  that remain; when no list at all can run, the request fails with 503
+  (`model_unavailable`).
 
 ### 13.4 Lexical leg
 
@@ -2653,10 +2665,19 @@ rrf(c) = Σ over lists l containing c   w_l / (k + rank_l(c))
 - With `mode` `lex` or `vec`, only that leg's lists are fused, so the result still
   carries an `rrf` score and is ordered the same way as a hybrid result.
 - qmd adds a small bonus for top-ranked hits; here it is the option
-  `search.rrf.top_bonus` (default 0, off) until the evaluation shows it helps.
+  `search.rrf.top_bonus` (default 0, off) until the evaluation shows it helps. A chunk
+  whose best rank in any list is 1 gets `top_bonus` added once; best rank 2 or 3 gets
+  0.4 · `top_bonus` (qmd's ratio of 0.02 to 0.05).
 - Ties are broken by the better best rank in any list, then by chunk id, so the same
   request on the same data gives the same order.
-- The top `search.fuse_k` (default 30) fused chunks go on to the next stages.
+- The score components of a fused chunk are its best `lex` score over the lexical lists
+  and its best `vector` score over the vector lists (absent when it is in none); with
+  `explain`, its rank and score in every list, with the list's leg, query and collection.
+- **Cut.** The candidates for the next stages are taken from the fused order, skipping a
+  chunk when its document already has `max_per_doc` candidates (13.9), until
+  `max(search.fuse_k, limit)` are taken (default 30). Applying the per-document limit
+  here, not after the cut, keeps a long document from crowding out the candidates of
+  others before rerank sees them.
 
 ### 13.7 Hit expansion
 
@@ -2704,12 +2725,19 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
 
 - **Per document.** At most `max_per_doc` hits from one document (request parameter,
   default 3), so one long thesis does not fill the list; the next document's hits move
-  up. Hits from adjacent, overlapping chunks of one document both count.
+  up. Hits from adjacent, overlapping chunks of one document both count. The limit is
+  applied at the cut of 13.6.
 - **Limit.** `limit` hits (default 10, at most 50), in final order.
 - **Snippet.** With `text: snippet`, up to `search.snippet_chars` (default 300) of the
   chunk, centred on the first occurrence of a lexical query term or phrase (compared
   case-insensitively on the raw text), or the chunk start when none occurs; cut at word
   boundaries, with the line range of the snippet. With `text: full`, the whole chunk text.
+  Both are taken from the stored Markdown over the chunk's span (its raw text, as
+  `get_document` returns it), not from the index text of 12.7, so the line range is
+  exact. While an index still serves an older version than the stored document (9.3),
+  only the index text of that version exists, and it is returned instead. The terms are
+  those of the plan's lexical queries and the original query,
+  without exclusions, and at least 3 characters long; phrases are tried before terms.
 - **Fields of a hit.** Those of 4.4 and 4.6, the requested `fields` (11.3), and the score
   components: `lex` (with `lex_ranker`), `vector`, `rrf`, `rerank`, `final`, and with
   `explain` the rank in each list.
@@ -2719,6 +2747,9 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
   `ok`, `partial`, `failed`); whether a vector list was cut short (13.5); the time each
   stage took; the time of the lexical statistics used by `bm25` (6.5); and the
   `trace_id` (15.2).
+- **Stage status.** `off` (not asked for), `ok`, `partial`, `failed`, or `unavailable`
+  when the request asks for a stage that has no backend configured or built; an
+  unavailable stage is skipped, never an error. Without rerank, `final` equals `rrf`.
 
 ### 13.10 Limits and caches
 
@@ -2727,6 +2758,8 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
   the result instead of failing it. The database legs have a statement timeout of
   `search.db_timeout_ms` (default 5,000); a leg that times out fails the request with
   503, since a result without it would be misleading.
+- **Concurrency.** The lists of one request run in parallel, each on its own pooled
+  connection and transaction, at most `search.leg_concurrency` (default 4) at a time.
 - **Caches.** Query embeddings, expansions and rerank scores are cached in process (LRU,
   sizes in configuration), which keeps the service free of local state that matters. A
   shared cache in the database is a later option if several replicas repeat the same
@@ -2924,6 +2957,7 @@ changes:
 search:
   timeout_ms: 15000
   db_timeout_ms: 5000
+  leg_concurrency: 4
   original_weight: 2
   lex_k: 50
   vec_k: 50
