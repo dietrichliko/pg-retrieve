@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import APIRouter
 
 from pg_retrieve.api.deps import CallerDep, ConnDep, ServiceDep
-from pg_retrieve.api.errors import ApiError
+from pg_retrieve.api.errors import service_error
 from pg_retrieve.search import pipeline
 from pg_retrieve.search.pipeline import SearchRequest
 from pg_retrieve.search.scope import ScopeError
@@ -25,4 +25,4 @@ async def search(
     try:
         return await pipeline.search(ctx, conn, who, body)
     except ScopeError as exc:
-        raise ApiError(exc.status, exc.error, exc.message, exc.detail) from exc
+        raise service_error(exc) from exc

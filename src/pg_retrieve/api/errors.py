@@ -44,6 +44,11 @@ def forbidden(message: str) -> ApiError:
     return ApiError(403, "forbidden", message)
 
 
+def service_error(exc: Any) -> ApiError:
+    """An error of the search and reading library (status, error, message, detail)."""
+    return ApiError(exc.status, exc.error, exc.message, exc.detail)
+
+
 def _body(error: str, message: str, detail: dict[str, Any] | None = None) -> dict[str, Any]:
     return {"error": error, "message": message, "detail": detail or {}}
 

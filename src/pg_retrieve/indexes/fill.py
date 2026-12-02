@@ -7,9 +7,7 @@ hold the transaction.
 
 from __future__ import annotations
 
-import bisect
 import hashlib
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -21,6 +19,7 @@ from pg_retrieve import chunking, lexical
 from pg_retrieve.chunking import Chunk, Document
 from pg_retrieve.client.hashing import canonical_json
 from pg_retrieve.documents.parse import split_frontmatter
+from pg_retrieve.documents.positions import Positions
 from pg_retrieve.embedding import Embedder
 from pg_retrieve.indexes.store import Index, IndexingError, listing, normaliser_for
 from pg_retrieve.normalising import Normaliser
@@ -30,29 +29,6 @@ def chunk_id(doc_id: str, version: str, chunker_version: str, seq: int) -> str:
     """`c` and 20 hex digits of the SHA-256 of `[doc_id, version, chunker_version, seq]`."""
     body = canonical_json([doc_id, version, chunker_version, seq]).encode()
     return "c" + hashlib.sha256(body).hexdigest()[:20]
-
-
-class Positions:
-    """Lines and pages of character offsets in one stored text (9.2)."""
-
-    def __init__(self, text: str, pages: Sequence[Mapping[str, int]] | None) -> None:
-        self.newlines = [m.start() for m in re.finditer("\n", text)]
-        self.starts = [p["start"] for p in pages] if pages else []
-        self.pages = [p["page"] for p in pages] if pages else []
-
-    def line(self, offset: int) -> int:
-        return bisect.bisect_left(self.newlines, offset) + 1
-
-    def page(self, offset: int) -> int | None:
-        i = bisect.bisect_right(self.starts, offset) - 1
-        return self.pages[i] if i >= 0 else None
-
-    def span(self, start: int, end: int) -> tuple[int, int, int | None, int | None]:
-        last = max(start, end - 1)
-        p0, p1 = self.page(start), self.page(last)
-        if p0 is None or p1 is None:  # unknown pages are never guessed
-            p0 = p1 = None
-        return self.line(start), self.line(last), p0, p1
 
 
 @dataclass(frozen=True)

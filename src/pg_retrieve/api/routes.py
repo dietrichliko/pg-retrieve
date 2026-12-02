@@ -7,7 +7,7 @@ from typing import Any, Literal
 from fastapi import APIRouter, Response
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from pg_retrieve import registry
+from pg_retrieve import reading, registry
 from pg_retrieve.api.deps import CallerDep, ConnDep, Service, ServiceDep, audit_denied
 from pg_retrieve.api.errors import ApiError, forbidden, not_found
 from pg_retrieve.auth import store
@@ -168,7 +168,9 @@ async def require(
 
 
 @router.get("/collections")
-async def list_collections(who: CallerDep, conn: ConnDep) -> dict[str, Any]:
+async def list_collections(who: CallerDep, conn: ConnDep, detail: bool = False) -> dict[str, Any]:
+    if detail:  # as the MCP tool list_collections (4.9)
+        return {"collections": await reading.list_collections(conn, who)}
     visible = await store.visible_collections(conn, who)
     return {"collections": [_collection_out(c, r) for c, r in visible.values()]}
 

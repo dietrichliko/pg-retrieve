@@ -13,6 +13,7 @@ from psycopg.types.json import Jsonb
 from pg_retrieve import profiles
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.client.hashing import content_hash, normalise_text, payload_hash
+from pg_retrieve.documents import outline
 from pg_retrieve.documents.parse import count_lines, split_frontmatter, title_of
 
 
@@ -138,16 +139,17 @@ async def put(
         principal_id,
         principal_id,
         list(req.aliases or []),
+        Jsonb(outline.build(text, parsed.body_start)),
     )
     cur = await conn.execute(
         "INSERT INTO documents (collection_id, doc_id, title, text, frontmatter, metadata,"
         " fields, version, metadata_hash, source, pages, n_lines, n_chars, n_pages, origin,"
-        " created_by, updated_by, given_aliases)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        " created_by, updated_by, given_aliases, outline)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
         " ON CONFLICT (collection_id, doc_id) DO UPDATE SET"
         " title = EXCLUDED.title, text = EXCLUDED.text, frontmatter = EXCLUDED.frontmatter,"
         " metadata = EXCLUDED.metadata, fields = EXCLUDED.fields, version = EXCLUDED.version,"
-        " given_aliases = EXCLUDED.given_aliases,"
+        " given_aliases = EXCLUDED.given_aliases, outline = EXCLUDED.outline,"
         " metadata_hash = EXCLUDED.metadata_hash, source = EXCLUDED.source,"
         " pages = EXCLUDED.pages, n_lines = EXCLUDED.n_lines, n_chars = EXCLUDED.n_chars,"
         " n_pages = EXCLUDED.n_pages, origin = EXCLUDED.origin,"

@@ -11,8 +11,9 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Header, Path, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 
+from pg_retrieve import reading
 from pg_retrieve.api.deps import CallerDep, ConnDep, ServiceDep
-from pg_retrieve.api.errors import ApiError, not_found
+from pg_retrieve.api.errors import ApiError, not_found, service_error
 from pg_retrieve.api.routes import require
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.auth.model import Role
@@ -20,6 +21,7 @@ from pg_retrieve.documents import store
 from pg_retrieve.documents.store import DocumentError, PutRequest
 from pg_retrieve.indexes import fill
 from pg_retrieve.indexes.store import IndexingError
+from pg_retrieve.search.scope import ScopeError
 
 router = APIRouter()
 
@@ -161,10 +163,59 @@ async def diff(
     )
 
 
+@router.get("/collections/{name:path}/documents/{ref:path}/outline")
+async def get_outline(
+    name: str, ref: str, who: CallerDep, conn: ConnDep, index: str | None = None
+) -> dict[str, Any]:
+    try:
+        return await reading.outline(conn, who, ref, collection=name, index=index)
+    except ScopeError as exc:
+        raise service_error(exc) from exc
+
+
+def _range(value: str, what: str) -> dict[str, int]:
+    """`220-299` or `220` as {from, to}."""
+    first, _, last = value.partition("-")
+    try:
+        return {"from": int(first), "to": int(last or first)}
+    except ValueError as exc:
+        raise ApiError(422, "invalid", f"{what} is a range such as 12-15") from exc
+
+
 @router.get("/collections/{name:path}/documents/{ref:path}")  # DOIs contain "/"
 async def get_document(
-    name: str, ref: str, who: CallerDep, conn: ConnDep, svc: ServiceDep
+    name: str,
+    ref: str,
+    who: CallerDep,
+    conn: ConnDep,
+    svc: ServiceDep,
+    lines: str | None = None,
+    section: Annotated[list[str] | None, Query()] = None,
+    pages: str | None = None,
+    max_chars: Annotated[int | None, Query(ge=1, le=1_000_000)] = None,
+    numbered: bool = False,
 ) -> dict[str, Any]:
+    """The whole document with its metadata, or a bounded read with a selector (4.9)."""
+    if lines or section or pages or max_chars:
+        raw: dict[str, Any] = {}
+        if lines:
+            raw["lines"] = _range(lines, "lines")
+        if section:
+            raw["section"] = section[0] if len(section) == 1 else section
+        if pages:
+            raw["pages"] = _range(pages, "pages")
+        try:
+            return await reading.read(
+                conn,
+                who,
+                ref,
+                collection=name,
+                sel=reading.selector(raw),
+                max_chars=max_chars or svc.config.mcp.max_chars,
+                numbered=numbered,
+            )
+        except ScopeError as exc:
+            raise service_error(exc) from exc
     coll, _ = await require(svc, conn, who, name, Role.READ, "document.get")
     doc = await store.find(conn, coll.id, ref)
     if doc is None:
