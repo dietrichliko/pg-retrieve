@@ -11,6 +11,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
+from pg_retrieve import persons
+
 FIELD_TYPES = ("keyword", "keyword[]", "int", "date", "person[]", "text")
 
 BUILTIN: dict[str, dict[str, Any]] = {
@@ -55,6 +57,7 @@ BUILTIN: dict[str, dict[str, Any]] = {
 @dataclass
 class Derived:
     fields: dict[str, Any] = field(default_factory=dict)
+    person_keys: dict[str, list[str]] = field(default_factory=dict)  # 7.3
     aliases: set[tuple[str, str]] = field(default_factory=set)
     problems: list[str] = field(default_factory=list)
 
@@ -151,6 +154,8 @@ def derive(profile: dict[str, Any], metadata: dict[str, Any]) -> Derived:
         value, ok = coerce(spec["type"], raw)
         if ok:
             out.fields[name] = value
+            if spec["type"] == "person[]":
+                out.person_keys[name] = persons.keys(value)
         else:
             out.problems.append(f"field {name}: not a valid {spec['type']}: {raw!r:.80}")
     for scheme, spec in profile.get("aliases", {}).items():

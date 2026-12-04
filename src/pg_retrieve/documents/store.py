@@ -128,6 +128,7 @@ async def put(
         Jsonb(parsed.frontmatter),
         Jsonb(metadata),
         Jsonb(derived.fields),
+        Jsonb(derived.person_keys),
         version,
         metadata_hash,
         Jsonb(req.source) if req.source is not None else None,
@@ -143,12 +144,14 @@ async def put(
     )
     cur = await conn.execute(
         "INSERT INTO documents (collection_id, doc_id, title, text, frontmatter, metadata,"
-        " fields, version, metadata_hash, source, pages, n_lines, n_chars, n_pages, origin,"
-        " created_by, updated_by, given_aliases, outline)"
-        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)"
+        " fields, person_keys, version, metadata_hash, source, pages, n_lines, n_chars,"
+        " n_pages, origin, created_by, updated_by, given_aliases, outline)"
+        " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s,"
+        " %s)"
         " ON CONFLICT (collection_id, doc_id) DO UPDATE SET"
         " title = EXCLUDED.title, text = EXCLUDED.text, frontmatter = EXCLUDED.frontmatter,"
-        " metadata = EXCLUDED.metadata, fields = EXCLUDED.fields, version = EXCLUDED.version,"
+        " metadata = EXCLUDED.metadata, fields = EXCLUDED.fields,"
+        " person_keys = EXCLUDED.person_keys, version = EXCLUDED.version,"
         " given_aliases = EXCLUDED.given_aliases, outline = EXCLUDED.outline,"
         " metadata_hash = EXCLUDED.metadata_hash, source = EXCLUDED.source,"
         " pages = EXCLUDED.pages, n_lines = EXCLUDED.n_lines, n_chars = EXCLUDED.n_chars,"
@@ -391,7 +394,7 @@ async def rederive(
         )
         docs = list(await cur.fetchall())
     problems: list[str] = []
-    new: dict[int, tuple[dict[str, Any], set[tuple[str, str]]]] = {}
+    new: dict[int, tuple[dict[str, Any], dict[str, list[str]], set[tuple[str, str]]]] = {}
     holders: dict[tuple[str, str], str] = {}
     for doc in docs:
         given = list(doc["given_aliases"])
@@ -405,12 +408,13 @@ async def rederive(
                 problems.append(
                     f"alias {alias[0]}:{alias[1]} would be held by {other} and {doc['doc_id']}"
                 )
-        new[doc["id"]] = (derived.fields, aliases)
+        new[doc["id"]] = (derived.fields, derived.person_keys, aliases)
     if problems:
         return problems
-    for document_id, (fields, aliases) in new.items():
+    for document_id, (fields, keys, aliases) in new.items():
         await conn.execute(
-            "UPDATE documents SET fields = %s WHERE id = %s", (Jsonb(fields), document_id)
+            "UPDATE documents SET fields = %s, person_keys = %s WHERE id = %s",
+            (Jsonb(fields), Jsonb(keys), document_id),
         )
         await conn.execute("DELETE FROM document_aliases WHERE document_id = %s", (document_id,))
         async with conn.cursor() as c:

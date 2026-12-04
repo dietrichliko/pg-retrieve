@@ -4,6 +4,7 @@
      "kind": "note" | ["note", "thesis"],
      "topics": "b physics" | [...] | {"any": [...]} | {"all": [...]} | {"max_len": 20},
      "title": "lifetime",
+     "authors": "Hamacher K" | [...] | {"any": [...]} | {"all": [...]} | {"max_len": 100},
      "alias": "doi:10.1016/..." | [...]}
 
 A scalar is equality (for list fields: contains), a list is any of its values, an object
@@ -19,7 +20,7 @@ from typing import Any
 from psycopg import sql
 from psycopg.types.json import Jsonb
 
-from pg_retrieve import profiles
+from pg_retrieve import persons, profiles
 
 LIST_TYPES = ("keyword[]", "person[]")
 
@@ -86,7 +87,7 @@ def _field(name: str, kind: str, value: Any) -> sql.Composable:
     if isinstance(value, dict):
         return _operations(name, kind, field, value)
     if kind == "person[]":
-        raise FilterError(f"{name}: filtering persons by name is not built yet (max_len works)")
+        return _any_of([_person(name, n) for n in _names(name, value)])
     if kind == "text":
         if not isinstance(value, str):
             raise FilterError(f"{name}: a text filter is one string")
@@ -108,8 +109,12 @@ def _operations(name: str, kind: str, field: sql.Composable, ops: dict[str, Any]
         what = ", ".join(sorted(allowed)) or "no operations"
         raise FilterError(f"{name}: {kind} takes {what}")
     parts: list[sql.Composable] = []
-    if kind == "person[]" and ("any" in ops or "all" in ops):
-        raise FilterError(f"{name}: filtering persons by name is not built yet (max_len works)")
+    if kind == "person[]":
+        if "any" in ops:
+            parts.append(_any_of([_person(name, n) for n in _names(name, ops["any"])]))
+        if "all" in ops:
+            parts += [_person(name, n) for n in _names(name, ops["all"])]
+        ops = {k: v for k, v in ops.items() if k not in ("any", "all")}
     if "any" in ops:
         parts.append(_contains_any(field, _values(name, kind, ops["any"])))
     if "all" in ops:
@@ -127,6 +132,30 @@ def _operations(name: str, kind: str, field: sql.Composable, ops: dict[str, Any]
             v = _value(name, kind, ops[op])
             parts.append(sql.SQL("{} " + cmp + " {}").format(field, sql.Literal(Jsonb(v))))
     return sql.SQL("(") + sql.SQL(" AND ").join(parts) + sql.SQL(")")
+
+
+def _names(name: str, raw: Any) -> list[str]:
+    items = raw if isinstance(raw, list) else [raw]
+    if not items:
+        raise FilterError(f"{name}: an empty list matches nothing")
+    if not all(isinstance(i, str) for i in items):
+        raise FilterError(f"{name}: person names are strings")
+    return items
+
+
+def _person(name: str, value: str) -> sql.Composable:
+    """A stored name of the field whose key starts with the value's key (7.3)."""
+    k = persons.key(value)
+    if k is None:
+        raise FilterError(f"{name}: {value!r} has no surname")
+    return sql.SQL(
+        "EXISTS (SELECT 1 FROM jsonb_array_elements_text(d.person_keys -> {}) p(k)"
+        " WHERE starts_with(p.k, {}))"
+    ).format(sql.Literal(name), sql.Literal(k))
+
+
+def _any_of(tests: list[sql.Composable]) -> sql.Composable:
+    return sql.SQL("(") + sql.SQL(" OR ").join(tests) + sql.SQL(")")
 
 
 def _contains_any(field: sql.Composable, values: list[str | int]) -> sql.Composable:
