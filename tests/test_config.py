@@ -232,7 +232,9 @@ def test_example_file_is_valid() -> None:
         "PG_RETRIEVE_CONFIG": str(example),
         "OIDC_DISCOVERY_URL": "https://sso.example/.well-known/openid-configuration",
         "MODEL_BASE_URL": "https://models.example/",
+        "CHAT_MODEL": "small-chat",
     }
     cfg = load_config(env)
     assert cfg.index.defaults.embedding == "gemma"
+    assert cfg.models.chat["small"].model == "small-chat"
     assert cfg.secret_names() == ["PGR_MODEL_API_KEY"]
