@@ -11,7 +11,7 @@ from fastapi.testclient import TestClient
 from helpers import Cli, h, make_collection, token_for
 from psycopg import sql
 
-from pg_retrieve.client import content_hash
+from pg_retrieve.client import content_hash, payload_hash
 from pg_retrieve.config import EmbeddingModel
 from pg_retrieve.embedding import EmbeddingError
 from pg_retrieve.indexes import queue
@@ -373,6 +373,36 @@ def test_failures_retry_then_fail(
     r = client.post(f"{BASE}/indexes/emb:retry", headers=h(writer))
     assert r.json() == {"queued": 1}
     assert state(db, "emb", "rb")["queued"]
+
+
+@pytest.mark.parametrize("fake", [FakeEmbedder(fail=True)])
+def test_diff_lists_failed_and_a_repost_retries(
+    client: TestClient, writer: str, root: str, db: psycopg.Connection
+) -> None:
+    new_index(client, root, "emb", embedding="fake")
+    put(client, writer, "rb")
+    put(client, writer, "waits", SMALL)
+    db.execute(
+        "UPDATE document_index_state SET state = 'failed', queued = false, attempts = 5,"
+        " error = 'endpoint is down' WHERE document_id ="
+        " (SELECT id FROM documents WHERE doc_id = 'rb')"
+        " AND index_id = (SELECT id FROM indexes WHERE name = 'emb')"
+    )
+    meta = payload_hash(None, None, None, None)
+    manifest = [
+        {"doc_id": "rb", "version": content_hash(TEXT), "metadata_hash": meta},
+        {"doc_id": "waits", "version": content_hash(SMALL), "metadata_hash": meta},
+    ]
+    r = client.post(f"{BASE}/diff", json={"manifest": manifest}, headers=h(writer))
+    assert r.json() == {"to_upload": ["rb"], "unchanged": 1}  # "waits" is only lexical
+
+    body = put(client, writer, "rb")
+    assert body["changed"] is False
+    assert body["indexes"]["emb"] == "lexical"
+    st = state(db, "emb", "rb")
+    assert (st["state"], st["queued"], st["attempts"], st["error"]) == ("lexical", True, 0, None)
+    r = client.post(f"{BASE}/diff", json={"manifest": manifest}, headers=h(writer))
+    assert r.json()["to_upload"] == []
 
 
 # chunk batches from a worker -----------------------------------------------------------------

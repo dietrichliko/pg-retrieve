@@ -347,8 +347,15 @@ async def diff(
         (collection_id,),
     )
     stored = {str(d): (str(v), str(m)) for d, v, m in await cur.fetchall()}
+    cur = await conn.execute(
+        "SELECT DISTINCT d.doc_id FROM documents d"
+        " JOIN document_index_state s ON s.document_id = d.id"
+        " WHERE d.collection_id = %s AND s.state = 'failed'",
+        (collection_id,),
+    )
+    failed = {str(d) for (d,) in await cur.fetchall()}
     wanted = {d: (v, m) for d, v, m in manifest}
-    to_upload = sorted(d for d, vm in wanted.items() if stored.get(d) != vm)
+    to_upload = sorted(d for d, vm in wanted.items() if stored.get(d) != vm or d in failed)
     out: dict[str, Any] = {"to_upload": to_upload, "unchanged": len(wanted) - len(to_upload)}
     if allow_prune:
         to_delete = sorted(set(stored) - set(wanted))

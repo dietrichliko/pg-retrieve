@@ -1934,7 +1934,9 @@ it is `lexical`, to wait for a worker's vectors.
   A chunk whose text is unchanged in a new version takes its vector from the cache and
   skips the model call. Most revisions of a paper change few chunks, but shifted chunk
   boundaries limit the saving; measure it before relying on it.
-- `failed` documents are retried by re-posting the document, or for a whole index by
+- `failed` documents are retried by re-posting the document with `fill: "server"`, which
+  clears the failure (`attempts`, `error`) in every index even when nothing changed, or
+  for a whole index by
   `POST /collections/{c}/indexes/{index}:retry` (`write`), which queues every `failed`
   row again with `attempts` reset. There is no automatic sweep: an endpoint that stays
   down would otherwise be called forever. `GET /collections/{c}/indexes/{index}` reports
@@ -1995,7 +1997,11 @@ Rules:
   uploads the first list, and prunes the second only when it chooses to, with
   `documents:delete`. A `dry_run` of a prune is the `diff` call itself.
 - Idempotence: a document whose `version`, `metadata_hash` and index states already match
-  is skipped. A client may therefore run the whole chain again at any time.
+  is skipped. A client may therefore run the whole chain again at any time. "Index states
+  match" means that no index of the collection holds the document as `failed`: a failed
+  document is listed in `to_upload` even when its hashes match, so the next run retries
+  it (10.3). A document that is `pending` or `lexical` while it waits for a worker's
+  vectors is not listed, since sending it again would not help (decided 2026-12-05).
 - Deletions need `write`. Because a wrong manifest can empty a collection, `diff` returns
   `to_delete` only when `allow_prune` is true in the request, and a prune of more than
   `ingest.prune_max_fraction` (default 0.2) of the collection is refused without

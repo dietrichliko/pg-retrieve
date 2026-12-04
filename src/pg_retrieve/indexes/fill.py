@@ -253,6 +253,14 @@ async def on_put(
                 (doc.id, index.id),
             )
             st = await lock_state(conn, index.id, doc.id)
+        elif fill == "server" and st.state == "failed":
+            # a re-post retries a failed document (10.3); settle recomputes the state
+            await conn.execute(
+                "UPDATE document_index_state SET state = 'pending', attempts = 0,"
+                " error = NULL, lease_until = NULL WHERE document_id = %s AND index_id = %s",
+                (doc.id, index.id),
+            )
+            st = await lock_state(conn, index.id, doc.id)
         if fill == "server":
             present, _ = await chunks_present(conn, index, doc)
             if st.n_chunks is None or present < st.n_chunks:
