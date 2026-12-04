@@ -2019,6 +2019,38 @@ it walks the directory the user names, uses the relative path without extension 
 prunes. It reads no sidecars and knows no corpus. Corpus-specific chains (8.6) use the
 same client library, `pg_retrieve.client`, and the same endpoints.
 
+**Details (decided 2026-12-05, when implementing the CLI):**
+
+- **Command.** `pg-retrieve ingest <collection> <directory> [--prune] [--force]
+  [--dry-run] [--jobs N] [--url URL]`. The service URL comes from `--url` or
+  `PG_RETRIEVE_URL`, the token from `PG_RETRIEVE_TOKEN` only, as for `pg-retrieve mcp`.
+- **Files.** Every `*.md` file below the directory, in sorted order. Files and
+  directories whose names start with `.` are skipped, and symbolic links to directories
+  are not followed. A file must be UTF-8.
+- **`doc_id`.** The relative path without the `.md` extension, with `/` replaced by `.`:
+  `notes/1991/n-123.md` becomes `notes.1991.n-123`. A path with a character outside
+  `[A-Za-z0-9._:-]` fails that file. Two files that map to the same id (`a/b.md` and
+  `a.b.md`) stop the run before anything is sent.
+- **Manifest first.** The CLI reads every file, removes page markers, and computes
+  `version` (`content_hash`) and `metadata_hash` (`payload_hash` with only `pages`) on
+  the client. It sends the manifest to `diff` and puts only `to_upload`, each with
+  `fill: "server"` and `origin: "ingest"`, `--jobs` at a time (default 4). Nothing is
+  retried within a run; the next run repairs what failed.
+- **Pruning.** With `--prune`, the diff is asked for `to_delete`, which is deleted with
+  `documents:delete` after the uploads. The prune is skipped, and the run fails, when any
+  file could not be read or uploaded, and when the server reports that the prune needs
+  `force` and `--force` was not given. `--dry-run` sends only the diff and prints what
+  would be uploaded and deleted.
+- **Output and exit.** One line per uploaded, deleted or failed document on stderr, a
+  summary on stdout. Exit 0 when everything succeeded, 1 when any file failed or a prune
+  was refused, 2 for a usage or settings error.
+- **Client library.** `pg_retrieve.client.Client(url, token)` wraps the endpoints the
+  CLI uses (`diff`, `put_document`, `delete_documents`) and raises `ClientError` with
+  the status and the server's error body. `pages_from_markers(text, first_page=1)`
+  returns the text without marker lines and the `pages` map (`None` without markers),
+  and raises `MarkerError` with a line number. The CLI takes `first_page` from the
+  frontmatter key `source.first_page`.
+
 **Page markers (decided 2026-11-29).** The server never parses page markers; it takes the
 `pages` map of 9.2. The client library provides `pg_retrieve.client.pages_from_markers(text)`,
 which turns markers in Markdown into that map, and the generic CLI applies it to every
