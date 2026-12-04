@@ -40,7 +40,7 @@ from pg_retrieve.config import Config
 from pg_retrieve.db import migrations
 from pg_retrieve.embedding import Embedder
 from pg_retrieve.embedding.openai import Endpoint
-from pg_retrieve.indexes import queue
+from pg_retrieve.indexes import queue, stats
 from pg_retrieve.search.expansion import Expander
 from pg_retrieve.search.legs import QueryVectors
 from pg_retrieve.search.rerank import Reranker
@@ -112,6 +112,8 @@ def create_app(
             asyncio.create_task(queue.run(pool, config, models, stop))
             for _ in range(config.ingest.embed_concurrency)
         ]
+        if config.lexical.bm25.check_interval_s:
+            workers.append(asyncio.create_task(stats.run(pool, config, stop)))
         checks = asyncio.create_task(_check_models(models))
         log.info("started", extra={"version": pg_retrieve.__version__})
         try:

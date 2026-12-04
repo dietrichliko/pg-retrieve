@@ -1145,6 +1145,43 @@ reached.
 - While an index has no statistics yet (`building`, no refresh), the `bm25` ranker
   falls back to `ts_rank_cd` and the result says so.
 
+**Settled when implementing (2026-12-05).**
+
+- **Which chunks.** Statistics count the chunks each index serves (9.3), not versions
+  still being built or already replaced: `df` from `ts_stat` over the served chunks,
+  `n_chunks` their count and `avg_len` their mean `lex_len`.
+- **When.** Every replica runs a statistics task that wakes every
+  `lexical.bm25.check_interval_s` (default 30; 0 switches the task off). An index on
+  `tsvector` storage is refreshed when it has served chunks but no statistics, or when
+  its served documents changed since the last refresh and that refresh is older than
+  `lexical.bm25.refresh_interval_s`. "Changed" compares a basis stored with the
+  statistics: the number of the index's `document_index_state` rows with a served
+  version and their latest `updated_at`, so deletions count too. Replicas take a
+  transaction-level advisory lock per index and skip an index another replica is
+  refreshing. A refresh runs with the statement timeout
+  `lexical.bm25.refresh_timeout_s` (default 600).
+- **By hand.** `POST /collections/{c}/indexes/{index}:refresh-stats` (`write`) refreshes
+  at once, for an evaluation right after a bulk load. `GET .../indexes/{index}` reports
+  `lex_stats` (`n_chunks`, `avg_len`, `refreshed_at`), or `null` before the first
+  refresh.
+- **Field weights.** The tsvector's weights (A for the heading line, C and D for the
+  body, 6.3) are ignored by BM25: every position counts once in `tf` and `lex_len`, as
+  in plain BM25. Whether a heading boost (a BM25F-style weight) helps is for the
+  evaluation; `ts_rank_cd` keeps using the weights.
+- **Query lexemes** are those of the scored part of the lexical query (13.3: the terms,
+  or the words of the phrases when there are no terms), made by `to_tsvector` with the
+  same two configurations as the stored text, so they equal the stored lexemes.
+- **The cap** works on the query's own `df` values, looked up before the search
+  statement: lexemes ascending by `df` are taken while their sum stays within
+  `max_candidates`; if not even the rarest fits, the candidates are the full query
+  ordered by `ts_rank_cd` with the cap as `LIMIT`. Phrases and exclusions constrain
+  the candidates in every case.
+- `df` larger than `n_chunks` (statistics older than the data) is clamped to
+  `n_chunks`, so `idf` never goes below 0.
+- The response's `lex_stats_at` maps each collection whose lexical lists used `bm25` to
+  the `refreshed_at` of its index's statistics; collections ranked with `ts_rank_cd`
+  (no statistics yet, or not asked) are absent, and the note of the fallback remains.
+
 ### 6.6 Performance and the case for pg_textsearch
 
 The cost of 6.4 grows with the candidate set, because every candidate's tsvector is
@@ -2766,8 +2803,8 @@ One ranked list per lexical query and index.
 - Each list holds the top `search.lex_k` chunks (default 50).
 - The lexical score is reported with the name of the ranker that produced it. Scores of
   different indexes are not comparable and are never compared; fusion uses ranks only.
-- Until the BM25 statistics of 6.5 are built, a `bm25` request is ranked with
-  `ts_rank_cd`, and the leg says so (6.5).
+- While an index has no BM25 statistics yet (6.5), a `bm25` request is ranked with
+  `ts_rank_cd`, and the leg says so.
 
 ### 13.5 Vector leg
 
@@ -3137,7 +3174,8 @@ index:
 
 lexical:
   ranker: ts_rank_cd                  # or bm25 (6.2)
-  bm25: {k1: 1.2, b: 0.75, max_candidates: 20000, refresh_interval_s: 600}
+  bm25: {k1: 1.2, b: 0.75, max_candidates: 20000, refresh_interval_s: 600,
+         check_interval_s: 30, refresh_timeout_s: 600}
 lexicon:
   max_bytes: 1048576
 

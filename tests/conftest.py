@@ -96,6 +96,7 @@ def client(
         "database": {"schema": schema},
         "auth": {"admins": ["root", "local:ops"]},
         "ingest": {"embed_concurrency": 0},  # tests drive the queue themselves
+        "lexical": {"bm25": {"check_interval_s": 0}},  # and the statistics refresh
     }
     config = Config.model_validate(_merge(base, config_overrides))
     tel = setup_telemetry(config, {})

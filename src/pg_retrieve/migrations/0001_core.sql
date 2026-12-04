@@ -235,7 +235,8 @@ CREATE TABLE lex_index_stats (
     index_id      bigint PRIMARY KEY REFERENCES indexes ON DELETE CASCADE,
     n_chunks      integer NOT NULL,
     avg_len       double precision NOT NULL,
-    refreshed_at  timestamptz NOT NULL DEFAULT now()
+    refreshed_at  timestamptz NOT NULL DEFAULT now(),
+    basis         text NOT NULL  -- what the refresh saw, to detect changes (6.5)
 );
 
 -- Outlives the chunks and documents it names (11.4).

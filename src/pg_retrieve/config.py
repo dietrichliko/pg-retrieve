@@ -276,6 +276,8 @@ class Bm25Config(Section):
     b: float = Field(0.75, ge=0, le=1)
     max_candidates: int = Field(20000, ge=1)
     refresh_interval_s: int = Field(600, ge=0)
+    check_interval_s: int = Field(30, ge=0)  # 0: no statistics task (6.5)
+    refresh_timeout_s: int = Field(600, ge=1)
 
 
 class LexicalConfig(Section):

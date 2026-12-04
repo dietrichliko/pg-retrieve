@@ -226,10 +226,16 @@ async def _search(
     originals: list[RankedList] = []
     cut_short: list[dict[str, str]] = []
     notes: list[str] = []
+    rankers: dict[str, str] = {}  # collection -> the ranker its lexical lists used (6.5)
+    stats_at: dict[str, str] = {}
     for (leg, q, t, _), res in zip(jobs, results, strict=True):
         lists.append(RankedList(leg, q.text, t.collection, q.weight, res.hits))
         if q.source == "original":
             originals.append(lists[-1])
+        if leg == "lex" and res.ranker:
+            rankers[t.collection] = res.ranker
+        if res.stats_at is not None:
+            stats_at[t.collection] = res.stats_at.isoformat()
         if res.cut_short:
             cut_short.append({"collection": t.collection, "query": q.text})
         notes += [n for n in res.notes if n not in notes]
@@ -265,7 +271,7 @@ async def _search(
     final = [candidates[i] for i in order[: req.limit]]
     scored = {candidates[i].row_id: (rerank_scores[i], finals[i]) for i in order}
     lap("rerank")
-    hits = _hits(rows, final, scored, req, ranker if lex_q else None, lex_q, cfg.snippet_chars)
+    hits = _hits(rows, final, scored, req, rankers, lex_q, cfg.snippet_chars)
     lap("results")
     timings["total"] = round(sum(timings.values()), 1)
 
@@ -284,7 +290,7 @@ async def _search(
         "vector_unavailable": vs.unavailable,
         "cut_short": cut_short,
         "lex_ranker": ranker if lex_q else None,
-        "lex_stats_at": None,  # BM25 statistics (6.5) are not built yet
+        "lex_stats_at": stats_at,
         "leg_weights": weights,
         "protect": protect,
         "expansion_prompt": exp_prompt,
@@ -476,7 +482,7 @@ def _hits(
     final: list[Fused],
     scored: dict[int, tuple[float | None, float]],
     req: SearchRequest,
-    ranker: str | None,
+    rankers: dict[str, str],
     lex_q: list[Planned],
     width: int,
 ) -> list[dict[str, Any]]:
@@ -505,7 +511,7 @@ def _hits(
             hit["snippet"] = {"text": text, "lines": lines}
         hit["scores"] = {
             "lex": f.lex,
-            "lex_ranker": ranker if f.lex is not None else None,
+            "lex_ranker": rankers.get(f.collection) if f.lex is not None else None,
             "vector": f.vector,
             "rrf": f.rrf,
             "rerank": scored[f.row_id][0],
