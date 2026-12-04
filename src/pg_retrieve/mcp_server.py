@@ -196,6 +196,13 @@ def build(config: McpConfig) -> MCPServer:
         expand: bool | None = None,
         expand_hits: bool = False,
         lex_ranker: Literal["ts_rank_cd", "bm25"] | None = None,
+        leg_weights: Annotated[
+            dict[str, float] | None,
+            Field(description="fusion weights of the legs, {lex, vec}, each above 0, at most 10"),
+        ] = None,
+        protect: Annotated[
+            int | None, Field(ge=0, description="keep the top hits of the plain query first")
+        ] = None,
         explain: bool = False,
     ) -> CallToolResult:
         svc, who = _state(ctx)
@@ -205,14 +212,13 @@ def build(config: McpConfig) -> MCPServer:
             "rerank": rerank, "limit": limit, "max_per_doc": max_per_doc,
             "fields": fields or [], "text": text, "expand": expand,
             "expand_hits": expand_hits, "lex_ranker": lex_ranker, "explain": explain,
+            "leg_weights": leg_weights, "protect": protect,
         }  # fmt: skip
         try:
             req = pipeline.SearchRequest.model_validate(given)
         except ValidationError as exc:
             return _error("invalid", "; ".join(e["msg"] for e in exc.errors()))
-        pctx = pipeline.Context(
-            svc.config, svc.pool, svc.embedders, svc.query_vectors, svc.telemetry.tracer
-        )
+        pctx = svc.search_context()
         try:
             async with svc.pool.connection() as conn:
                 out = await pipeline.search(pctx, conn, who, req)

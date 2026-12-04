@@ -2734,6 +2734,27 @@ The plan is the list of queries each leg runs. Every query carries a weight for 
   that remain; when no list at all can run, the request fails with 503
   (`model_unavailable`).
 
+**Settled when implementing (2026-12-05).**
+
+- Only the `prompt` backend is built. `qmd` reports expansion `unavailable` until the
+  model is served and the prompt format it was trained on is checked; it is a backend
+  of the same interface, not a change of the plan.
+- The prompt text is the system message and the query alone the user message, so no
+  query text is ever pasted into a template. Lines are parsed case-insensitively as
+  `lex:`, `vec:` and `hyde:`; empty values, duplicates and lines beyond `max_lex` and
+  `max_vec` (and a second `hyde`) are dropped, and `hyde` lines are dropped unless
+  `search.expand.hyde` is on. An answer with no usable `lex` or `vec` line is a parse
+  failure. The cache holds the model's raw answer, so changing a limit needs no new call.
+- Expansion runs when it is on (request `expand`, default `search.expand.enabled`), the
+  request has a `query` and no `lex` or `vec`, and the backend and its chat model exist
+  (an `openai` model; `local` chat models are never built on the service). Otherwise it
+  is `off` or `unavailable` as in 13.9. Its status is `ok` or `failed`; the response
+  also carries `expansion_prompt` (`name`, `version`) when a prompt was used.
+- Expanded queries obey the limits above: a query over 1,000 characters (a `hyde` over
+  4,000) is dropped, not an error, since the client did not write it.
+- Chat calls use the endpoint client of 14.3, shared with the embedding models, with
+  the model entry's `max_tokens`, `temperature` and `extra_body`.
+
 ### 13.4 Lexical leg
 
 One ranked list per lexical query and index.
@@ -2826,6 +2847,12 @@ rrf(c) = Σ over lists l containing c   W_leg(l) · w_l / (k + rank_l(c))
   retriever of arXiv:2606.10381, which keeps the top 5 of the original query and lets
   subquery results compete only for the rest.
 
+**Settled when implementing (2026-12-05).** The request takes `leg_weights` as
+`{"lex": w, "vec": w}`; a missing key takes the configured value. `protect` is an integer
+from 0 to `search.limit_max`. The response states `leg_weights` and `protect` as used;
+`protect` is 0 when protection did not apply. Protected candidates count towards the
+per-document limit of the rest of the cut.
+
 ### 13.7 Hit expansion
 
 When the request sets `expand_hits` and a package provides the hook (8.3), the fused
@@ -2867,6 +2894,28 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
   for 4 to 10 and 0.4 below (option `search.rerank.position_weights`). With the option
   `search.rerank.blend` = `replace`, the rerank score alone orders. qmd's exact weights
   were not verified (`docs/prior-art.md`); these are ours.
+
+**Settled when implementing (2026-12-05).**
+
+- Only the `llm` backend with `top_logprobs` is built. A model whose answer carries no
+  `top_logprobs` leaves that candidate unscored, so the rerank is `partial` or `failed`
+  and keeps the fused order. The 0 to 10 fallback is an open point (13.11 item 6); the
+  reference endpoint returns logprobs for every candidate model
+  (`docs/cern-infrastructure.md`). `cross-encoder` and a `local` chat model report
+  rerank `unavailable` on the service.
+- The prompt text is the system message; the user message is `Query: <query>`, a blank
+  line, `Passage:` and the candidate's context line and text. The call asks for
+  `max_tokens: 1`, `temperature: 0`, `logprobs: true` and `top_logprobs: 5`, with the
+  model entry's `extra_body`.
+- The cut at `max_chars` goes back to the last sentence end (`.`, `!` or `?` before
+  white space) or paragraph break in the second half of the allowance, else to the last
+  white space, else it is hard.
+- The candidate text is the stored Markdown of the chunk's span, as for results (13.9).
+- Rerank orders all candidates of the cut (13.6), then `limit` are returned. The fused
+  rank of the blend is the position in the candidate order (after protection), from 1;
+  `rrf_max` is the largest `rrf` among the candidates. Ties keep the candidate order.
+- The timeout covers the whole stage. Scores that arrived before it are reported; the
+  order changes only when every candidate was scored.
 
 ### 13.9 Results
 
@@ -2928,6 +2977,9 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
 4. **`max_per_doc`.** 3 is a guess; agents reading outlines may prefer 1 with more
    documents.
 5. **Shared caches** across replicas, if the deployment runs more than one.
+6. **Rerank without logprobs.** The 0 to 10 answer of 13.8 for models that return no
+   `top_logprobs`: a second prompt and a per-model flag. Not built (2026-12-05), since the
+   reference endpoint returns logprobs; build it when a deployment needs such a model.
 
 ## 14. Configuration
 
@@ -3175,7 +3227,9 @@ prompts:
 ```
 
 The name and version, not the text, go into caches (13.3, 13.8) and the config hash, so
-changing a prompt means changing its version. A prompt referenced by an enabled stage
+changing a prompt means changing its version. The shipped prompts are merged under the
+configured ones: a configured prompt with the same name replaces the shipped one, and
+the effective set is what `/info` and the config hash show. A prompt referenced by an enabled stage
 but not defined is a start-up error. The package ships `expand_default` and
 `rerank_default` with the stages that use them (13.3, 13.8).
 

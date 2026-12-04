@@ -305,7 +305,7 @@ def test_search_hybrid(client: TestClient, corpus: str) -> None:
     assert {x["leg"] for x in top["ranks"]} == {"lex", "vec"}
     assert body["legs"] == {"lex": "ok", "vec": "ok"}
     assert body["queries"]["lex"] == [{"text": "charm quark lifetime", "weight": 2.0,
-                                       "source": "original"}]  # fmt: skip
+                                       "source": "original", "expanded": False}]  # fmt: skip
     assert body["indexes"][COLL]["fingerprint"]
     assert body["stages"] == {"expansion": "off", "hit_expansion": "off", "rerank": "off"}
     assert set(body["timings_ms"]) >= {"scope", "embed", "legs", "fuse", "results", "total"}

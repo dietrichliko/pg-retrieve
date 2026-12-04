@@ -19,10 +19,7 @@ router = APIRouter()
 async def search(
     body: SearchRequest, who: CallerDep, conn: ConnDep, svc: ServiceDep
 ) -> dict[str, Any]:
-    ctx = pipeline.Context(
-        svc.config, svc.pool, svc.embedders, svc.query_vectors, svc.telemetry.tracer
-    )
     try:
-        return await pipeline.search(ctx, conn, who, body)
+        return await pipeline.search(svc.search_context(), conn, who, body)
     except ScopeError as exc:
         raise service_error(exc) from exc

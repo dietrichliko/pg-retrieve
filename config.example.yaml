@@ -43,9 +43,25 @@ models:
       query_prefix: "task: search result | query: "
       document_prefix: "title: none | text: "
       max_input_tokens: 2048
+  chat:
+    small:                            # query expansion and rerank (spec 13.3, 13.8)
+      backend: openai
+      endpoint: gateway
+      model: ${CHAT_MODEL}            # CERN: gemma-4-12b-it-qat-w4a16-ct
+      max_tokens: 256
+      extra_body:                     # reasoning off where a model has it on by default
+        chat_template_kwargs: {enable_thinking: false}
 
 index:
   defaults:
     embedding: gemma
     normaliser: physics
     lexicon: physics@latest
+
+search:
+  expand:
+    enabled: false                    # per request with "expand": true until evaluated
+    model: small
+  rerank:
+    enabled: false                    # per request with "rerank": true until evaluated
+    model: small

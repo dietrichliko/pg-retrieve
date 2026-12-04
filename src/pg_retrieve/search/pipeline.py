@@ -1,8 +1,9 @@
 """A search request from scope to results (docs/spec.md 11.3, 13).
 
-Stages built so far: scope (13.2), query plan without expansion (13.3), the lexical and
-vector legs (13.4, 13.5), fusion and the cut (13.6), and results (13.9). Expansion, hit
-expansion and rerank report `unavailable` when asked for.
+Stages: scope (13.2), the query plan with expansion by the `prompt` backend (13.3), the
+lexical and vector legs (13.4, 13.5), fusion with leg weights, the protected original and
+the cut (13.6), rerank by the `llm` backend (13.8), and results (13.9). Hit expansion,
+the `qmd` expansion backend and the `cross-encoder` rerank report `unavailable`.
 """
 
 from __future__ import annotations
@@ -10,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
 from opentelemetry import trace
@@ -20,13 +21,16 @@ from psycopg_pool import AsyncConnectionPool
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from pg_retrieve.auth.model import Caller
-from pg_retrieve.config import Config
+from pg_retrieve.chat import Chat
+from pg_retrieve.config import Config, Prompt
 from pg_retrieve.embedding import Embedder
 from pg_retrieve.embedding.errors import EmbeddingError
 from pg_retrieve.indexes.store import Index, normaliser_for
 from pg_retrieve.search import fusion, legs, lexquery
 from pg_retrieve.search import scope as scope_mod
+from pg_retrieve.search.expansion import Expander, Expansion, ExpansionError
 from pg_retrieve.search.fusion import Fused, RankedList
+from pg_retrieve.search.rerank import Candidate, Reranker, blend
 from pg_retrieve.search.scope import ScopeError, Target
 
 QueryText = Annotated[str, Field(min_length=1, max_length=1000)]
@@ -35,6 +39,13 @@ Status = Literal["off", "ok", "partial", "failed", "unavailable"]
 
 class SearchError(ScopeError):
     """A request the pipeline cannot answer; carries the HTTP status."""
+
+
+class LegWeightsRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    lex: float | None = Field(None, gt=0, le=10)
+    vec: float | None = Field(None, gt=0, le=10)
 
 
 class SearchRequest(BaseModel):
@@ -54,6 +65,8 @@ class SearchRequest(BaseModel):
     rerank: bool | None = None
     expand_hits: bool = False
     lex_ranker: Literal["ts_rank_cd", "bm25"] | None = None
+    leg_weights: LegWeightsRequest | None = None
+    protect: int | None = Field(None, ge=0)
     explain: bool = False
     limit: int = Field(10, ge=1)
     max_per_doc: int | None = Field(None, ge=1)
@@ -76,6 +89,9 @@ class Context:
     embedders: Mapping[str, Embedder]
     vectors: legs.QueryVectors
     tracer: trace.Tracer
+    chats: Mapping[str, Chat] = field(default_factory=dict)
+    expander: Expander = field(default_factory=lambda: Expander(0))
+    reranker: Reranker = field(default_factory=lambda: Reranker(0))
 
 
 # query plan (13.3) --------------------------------------------------------------------------
@@ -86,12 +102,18 @@ class Planned:
     text: str
     weight: float
     source: Literal["original", "lex", "vec", "hyde"]
+    expanded: bool = False
 
     def out(self) -> dict[str, Any]:
-        return {"text": self.text, "weight": self.weight, "source": self.source}
+        return {
+            "text": self.text, "weight": self.weight, "source": self.source,
+            "expanded": self.expanded,
+        }  # fmt: skip
 
 
-def plan(req: SearchRequest, config: Config) -> tuple[list[Planned], list[Planned]]:
+def plan(
+    req: SearchRequest, config: Config, expansion: Expansion | None = None
+) -> tuple[list[Planned], list[Planned]]:
     """The lexical and the vector queries, with their fusion weights."""
     lex: list[Planned] = []
     vec: list[Planned] = []
@@ -103,6 +125,11 @@ def plan(req: SearchRequest, config: Config) -> tuple[list[Planned], list[Planne
     vec += [Planned(t, 1.0, "vec") for t in req.vec]
     if req.hyde:
         vec.append(Planned(req.hyde, 1.0, "hyde"))
+    if expansion is not None:
+        lex += [Planned(t, 1.0, "lex", True) for t in expansion.lex]
+        vec += [Planned(t, 1.0, "vec", True) for t in expansion.vec]
+        if expansion.hyde:
+            vec.append(Planned(expansion.hyde, 1.0, "hyde", True))
     if req.mode == "lex":
         vec = []
     elif req.mode == "vec":
@@ -171,9 +198,11 @@ async def _search(
 
     sc = await scope_mod.resolve(conn, who, req.collections, req.index, req.filters)
     _check_fields(req.fields, sc.targets)
-    lex_q, vec_q = plan(req, config)
-    ranker = req.lex_ranker or config.lexical.ranker
     lap("scope")
+    exp_status, exp_prompt, expansion = await _expand(ctx, req, sc.targets)
+    lap("expand")
+    lex_q, vec_q = plan(req, config, expansion)
+    ranker = req.lex_ranker or config.lexical.ranker
 
     vs = await _embed(ctx, sc.targets, vec_q)
     lap("embed")
@@ -194,23 +223,49 @@ async def _search(
     lap("legs")
 
     lists: list[RankedList] = []
+    originals: list[RankedList] = []
     cut_short: list[dict[str, str]] = []
     notes: list[str] = []
     for (leg, q, t, _), res in zip(jobs, results, strict=True):
         lists.append(RankedList(leg, q.text, t.collection, q.weight, res.hits))
+        if q.source == "original":
+            originals.append(lists[-1])
         if res.cut_short:
             cut_short.append({"collection": t.collection, "query": q.text})
         notes += [n for n in res.notes if n not in notes]
     if not lists and vs.unavailable:
         raise SearchError(503, "model_unavailable", "no list could run", problems=vs.unavailable)
     max_per_doc = req.max_per_doc or cfg.max_per_doc
-    candidates = fusion.cut(
-        fusion.fuse(lists, cfg.rrf.k, cfg.rrf.top_bonus), max_per_doc, max(cfg.fuse_k, req.limit)
-    )
+    given = req.leg_weights or LegWeightsRequest()
+    weights: dict[fusion.Leg, float] = {
+        "lex": given.lex or cfg.rrf.leg_weights.lex,
+        "vec": given.vec or cfg.rrf.leg_weights.vec,
+    }
+    n = max(cfg.fuse_k, req.limit)
+    fused = fusion.fuse(lists, cfg.rrf.k, cfg.rrf.top_bonus, weights)
+    protect = req.protect if req.protect is not None else cfg.rrf.protect_k
+    if req.protect is not None and req.protect > cfg.limit_max:
+        raise SearchError(422, "invalid", f"protect is at most {cfg.limit_max}")
+    protect = min(protect, n) if expansion is not None else 0
+    first: list[Fused] = []
+    if protect:
+        by_id = {f.row_id: f for f in fused}
+        own = fusion.fuse(originals, cfg.rrf.k, cfg.rrf.top_bonus, weights)
+        first = [by_id[f.row_id] for f in fusion.cut(own, max_per_doc, protect)]
+        for f in first:
+            f.protected = True
+    candidates = fusion.cut(fused, max_per_doc, n, first)
     lap("fuse")
 
-    final = candidates[: req.limit]  # rerank and hit expansion go between (13.7, 13.8)
-    hits = await _hits(conn, final, req, ranker if lex_q else None, lex_q, cfg.snippet_chars)
+    rows = await _rows(conn, candidates)
+    rerank_status, rerank_scores, finals = await _rerank(ctx, req, candidates, rows)
+    order = sorted(range(len(candidates)), key=lambda i: (-finals[i], i))
+    if rerank_status != "ok":
+        order = list(range(len(candidates)))  # a partial rerank never reorders (13.8)
+    final = [candidates[i] for i in order[: req.limit]]
+    scored = {candidates[i].row_id: (rerank_scores[i], finals[i]) for i in order}
+    lap("rerank")
+    hits = _hits(rows, final, scored, req, ranker if lex_q else None, lex_q, cfg.snippet_chars)
     lap("results")
     timings["total"] = round(sum(timings.values()), 1)
 
@@ -218,9 +273,6 @@ async def _search(
     if vec_q and sc.targets:
         ran = len(sc.targets) - len(vs.unavailable)
         vec_status = "ok" if not vs.unavailable else ("partial" if ran else "failed")
-    expanding = req.expand if req.expand is not None else cfg.expand.enabled
-    agent = bool(req.lex or req.vec)
-    reranking = req.rerank if req.rerank is not None else cfg.rerank.enabled
     return {
         "hits": hits,
         "indexes": {
@@ -233,14 +285,77 @@ async def _search(
         "cut_short": cut_short,
         "lex_ranker": ranker if lex_q else None,
         "lex_stats_at": None,  # BM25 statistics (6.5) are not built yet
+        "leg_weights": weights,
+        "protect": protect,
+        "expansion_prompt": exp_prompt,
         "stages": {
-            "expansion": "unavailable" if expanding and not agent else "off",
+            "expansion": exp_status,
             "hit_expansion": "unavailable" if req.expand_hits else "off",
-            "rerank": "unavailable" if reranking else "off",
+            "rerank": rerank_status,
         },
         "notes": notes,
         "timings_ms": timings,
     }
+
+
+async def _expand(
+    ctx: Context, req: SearchRequest, targets: list[Target]
+) -> tuple[Status, dict[str, Any] | None, Expansion | None]:
+    """Status, prompt used and expansion of the human query (13.3)."""
+    cfg = ctx.config.search.expand
+    on = req.expand if req.expand is not None else cfg.enabled
+    if not on or not req.query or req.lex or req.vec:
+        return "off", None, None
+    model = ctx.chats.get(cfg.model) if cfg.model else None
+    name = _expand_prompt(ctx.config.prompts, targets, cfg.prompt)
+    if cfg.backend != "prompt" or model is None or name is None:
+        return "unavailable", None, None
+    prompt = ctx.config.prompts[name]
+    used = {"name": name, "version": prompt.version}
+    try:
+        return "ok", used, await ctx.expander.expand(model, name, prompt, req.query, cfg)
+    except ExpansionError:
+        return "failed", used, None
+
+
+def _expand_prompt(
+    prompts: Mapping[str, Prompt], targets: list[Target], default: str
+) -> str | None:
+    """The prompt all collections name in their profile, else the default (7.5)."""
+    named = {(t.profile.get("search") or {}).get("expand_prompt") for t in targets}
+    if len(named) == 1:
+        (one,) = named
+        if isinstance(one, str) and one in prompts:
+            return one
+    return default if default in prompts else None
+
+
+async def _rerank(
+    ctx: Context, req: SearchRequest, candidates: list[Fused], rows: dict[int, Any]
+) -> tuple[Status, list[float | None], list[float]]:
+    """Status, rerank score and final score per candidate, in candidate order (13.8)."""
+    cfg = ctx.config.search.rerank
+    rrf = [f.rrf for f in candidates]
+    none: list[float | None] = [None] * len(candidates)
+    on = req.rerank if req.rerank is not None else cfg.enabled
+    if not on or not candidates:
+        return "off", none, rrf
+    model = ctx.chats.get(cfg.model) if cfg.model else None
+    if cfg.backend != "llm" or model is None or cfg.prompt not in ctx.config.prompts:
+        return "unavailable", none, rrf
+    query = req.query or (req.vec[0] if req.vec else req.lex[0])
+    items = []
+    for f in candidates:
+        r = rows[f.row_id]
+        heading = list(r[3])
+        context = str(r[11]) if not heading else f"{r[11]} | {' > '.join(heading)}"
+        items.append(Candidate(f.chunk_id, context, str(r[9])))
+    prompt = ctx.config.prompts[cfg.prompt]
+    got = await ctx.reranker.score(model, cfg.prompt, prompt, query, items, cfg)
+    if got.status != "ok":
+        return got.status, got.scores, rrf
+    scores = [s for s in got.scores if s is not None]
+    return "ok", got.scores, blend(rrf, scores, cfg)
 
 
 def _check_fields(names: list[str], targets: list[Target]) -> None:
@@ -351,16 +466,20 @@ _HIT = (
 )
 
 
-async def _hits(
-    conn: AsyncConnection[Any],
+async def _rows(conn: AsyncConnection[Any], candidates: list[Fused]) -> dict[int, Any]:
+    cur = await conn.execute(_HIT, ([f.row_id for f in candidates],))
+    return {int(r[0]): r for r in await cur.fetchall()}
+
+
+def _hits(
+    rows: dict[int, Any],
     final: list[Fused],
+    scored: dict[int, tuple[float | None, float]],
     req: SearchRequest,
     ranker: str | None,
     lex_q: list[Planned],
     width: int,
 ) -> list[dict[str, Any]]:
-    cur = await conn.execute(_HIT, ([f.row_id for f in final],))
-    rows = {int(r[0]): r for r in await cur.fetchall()}
     phrases, terms = _snippet_terms([q.text for q in lex_q] + ([req.query] if req.query else []))
     out: list[dict[str, Any]] = []
     for f in final:
@@ -389,9 +508,11 @@ async def _hits(
             "lex_ranker": ranker if f.lex is not None else None,
             "vector": f.vector,
             "rrf": f.rrf,
-            "rerank": None,
-            "final": f.rrf,
+            "rerank": scored[f.row_id][0],
+            "final": scored[f.row_id][1],
         }
+        if f.protected:
+            hit["scores"]["protected"] = True
         if req.explain:
             hit["ranks"] = [
                 {"leg": x.leg, "query": x.query, "collection": x.collection, "rank": x.rank,

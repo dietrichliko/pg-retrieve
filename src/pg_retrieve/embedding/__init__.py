@@ -9,10 +9,13 @@ with the fingerprint the index stored (10.3); otherwise a worker posts the vecto
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from pg_retrieve.config import Config, read_secret
 from pg_retrieve.embedding.errors import EmbeddingError, PermanentEmbeddingError
+
+if TYPE_CHECKING:
+    from pg_retrieve.embedding.openai import Endpoint
 
 
 class Embedder(Protocol):
@@ -28,32 +31,61 @@ class Embedder(Protocol):
         ...
 
 
-def build(config: Config, env: Mapping[str, str] | None = None) -> dict[str, Embedder]:
-    """One embedder per `openai` embedding model, sharing a client per endpoint."""
-    from pg_retrieve.embedding.openai import Endpoint, OpenAIEmbedder
+def build(
+    config: Config,
+    env: Mapping[str, str] | None = None,
+    endpoints: dict[str, Endpoint] | None = None,
+) -> dict[str, Embedder]:
+    """One embedder per `openai` embedding model, sharing a client per endpoint.
 
-    endpoints: dict[str, Endpoint] = {}
+    `endpoints` collects the clients, so chat models can share them (`close_endpoints`).
+    """
+    from pg_retrieve.embedding.openai import OpenAIEmbedder
+
+    shared = endpoints if endpoints is not None else {}
     out: dict[str, Embedder] = {}
     for name, spec in config.models.embedding.items():
         if spec.backend != "openai":
             continue
         assert spec.endpoint is not None  # checked by the configuration
-        if spec.endpoint not in endpoints:
-            cfg = config.models.endpoints[spec.endpoint]
-            key = read_secret(cfg.api_key_secret, env) if cfg.api_key_secret else None
-            endpoints[spec.endpoint] = Endpoint(spec.endpoint, cfg, key)
-        out[name] = OpenAIEmbedder(name, spec, endpoints[spec.endpoint])
+        out[name] = OpenAIEmbedder(name, spec, endpoint(config, spec.endpoint, shared, env))
     return out
+
+
+def endpoint(
+    config: Config, name: str, endpoints: dict[str, Endpoint], env: Mapping[str, str] | None
+) -> Endpoint:
+    """The client of endpoint `name`, made once per `endpoints` dict."""
+    from pg_retrieve.embedding.openai import Endpoint
+
+    if name not in endpoints:
+        cfg = config.models.endpoints[name]
+        key = read_secret(cfg.api_key_secret, env) if cfg.api_key_secret else None
+        endpoints[name] = Endpoint(name, cfg, key)
+    return endpoints[name]
 
 
 async def close(embedders: Mapping[str, Embedder]) -> None:
     """Close the HTTP clients of built embedders, each endpoint once."""
     seen = set()
     for e in embedders.values():
-        endpoint = getattr(e, "endpoint", None)
-        if endpoint is not None and id(endpoint) not in seen:
-            seen.add(id(endpoint))
-            await endpoint.aclose()
+        ep = getattr(e, "endpoint", None)
+        if ep is not None and id(ep) not in seen:
+            seen.add(id(ep))
+            await ep.aclose()
 
 
-__all__ = ["Embedder", "EmbeddingError", "PermanentEmbeddingError", "build", "close"]
+async def close_endpoints(endpoints: Mapping[str, Endpoint]) -> None:
+    for ep in endpoints.values():
+        await ep.aclose()
+
+
+__all__ = [
+    "Embedder",
+    "EmbeddingError",
+    "PermanentEmbeddingError",
+    "build",
+    "close",
+    "close_endpoints",
+    "endpoint",
+]

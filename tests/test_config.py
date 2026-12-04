@@ -109,18 +109,27 @@ def test_enabled_stage_needs_model_and_prompt() -> None:
     models = {"endpoints": {"gw": {"base_url": "u"}}, "chat": {"small": chat}}
     with pytest.raises(ValueError, match="needs a model"):
         Config.model_validate({"search": {"expand": {"enabled": True}}})
-    with pytest.raises(ValueError, match="undefined prompt 'expand_default'"):
-        Config.model_validate(
-            {"models": models, "search": {"expand": {"enabled": True, "model": "small"}}}
-        )
+    expand = {"enabled": True, "model": "small", "prompt": "expand_hep"}
+    with pytest.raises(ValueError, match="undefined prompt 'expand_hep'"):
+        Config.model_validate({"models": models, "search": {"expand": expand}})
     ok = Config.model_validate(
         {
             "models": models,
-            "prompts": {"expand_default": {"version": 1, "text": "..."}},
-            "search": {"expand": {"enabled": True, "model": "small"}},
+            "prompts": {"expand_hep": {"version": 1, "text": "..."}},
+            "search": {"expand": expand},
         }
     )
     assert ok.search.expand.enabled
+    assert {"expand_default", "rerank_default", "expand_hep"} <= set(ok.prompts)
+
+
+def test_shipped_prompts_can_be_replaced() -> None:
+    shipped = Config().prompts
+    assert shipped["expand_default"].version == 1
+    assert "rerank_default" in shipped
+    mine = Config.model_validate({"prompts": {"rerank_default": {"version": 7, "text": "x"}}})
+    assert mine.prompts["rerank_default"].version == 7
+    assert mine.prompts["expand_default"] == shipped["expand_default"]
 
 
 def test_fingerprint_ignores_serving_details() -> None:
@@ -223,7 +232,9 @@ def test_example_file_is_valid() -> None:
         "PG_RETRIEVE_CONFIG": str(example),
         "OIDC_DISCOVERY_URL": "https://sso.example/.well-known/openid-configuration",
         "MODEL_BASE_URL": "https://models.example/",
+        "CHAT_MODEL": "small-chat",
     }
     cfg = load_config(env)
     assert cfg.index.defaults.embedding == "gemma"
+    assert cfg.models.chat["small"].model == "small-chat"
     assert cfg.secret_names() == ["PGR_MODEL_API_KEY"]
