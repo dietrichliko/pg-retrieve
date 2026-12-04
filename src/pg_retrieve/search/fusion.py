@@ -1,6 +1,6 @@
 """Reciprocal Rank Fusion of the leg lists, and the cut for the next stages (docs/spec.md 13.6).
 
-    rrf(c) = Σ over lists l containing c   w_l / (k + rank_l(c))
+    rrf(c) = Σ over lists l containing c   W_leg(l) · w_l / (k + rank_l(c))
 
 Lists of different indexes and models fuse on ranks alone. Ties go to the better best
 rank in any list, then to the chunk id, so the order is reproducible.
@@ -8,7 +8,7 @@ rank in any list, then to the chunk id, so the order is reproducible.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -50,10 +50,17 @@ class Fused:
     vector: float | None = None  # the best similarity over the vector lists
     best_rank: int = 0
     ranks: list[ListRank] = field(default_factory=list)
+    protected: bool = False
 
 
-def fuse(lists: Iterable[RankedList], k: int, top_bonus: float = 0.0) -> list[Fused]:
+def fuse(
+    lists: Iterable[RankedList],
+    k: int,
+    top_bonus: float = 0.0,
+    leg_weights: Mapping[Leg, float] | None = None,
+) -> list[Fused]:
     """All chunks of all lists, in fused order."""
+    weights = leg_weights or {}
     out: dict[int, Fused] = {}
     for lst in lists:
         for hit in lst.hits:
@@ -62,7 +69,7 @@ def fuse(lists: Iterable[RankedList], k: int, top_bonus: float = 0.0) -> list[Fu
                 f = out[hit.row_id] = Fused(
                     hit.row_id, hit.chunk_id, hit.document_id, lst.collection, best_rank=hit.rank
                 )
-            f.rrf += lst.weight / (k + hit.rank)
+            f.rrf += weights.get(lst.leg, 1.0) * lst.weight / (k + hit.rank)
             f.best_rank = min(f.best_rank, hit.rank)
             if lst.leg == "lex":
                 f.lex = hit.score if f.lex is None else max(f.lex, hit.score)
@@ -78,14 +85,20 @@ def fuse(lists: Iterable[RankedList], k: int, top_bonus: float = 0.0) -> list[Fu
     return sorted(out.values(), key=lambda f: (-f.rrf, f.best_rank, f.chunk_id))
 
 
-def cut(fused: Iterable[Fused], max_per_doc: int, n: int) -> list[Fused]:
-    """The first `n` in fused order, at most `max_per_doc` from one document."""
-    taken: list[Fused] = []
+def cut(
+    fused: Iterable[Fused], max_per_doc: int, n: int, first: Sequence[Fused] = ()
+) -> list[Fused]:
+    """`first`, then the next in fused order up to `n` in all, at most `max_per_doc` from
+    one document; `first` counts towards that limit."""
+    taken: list[Fused] = list(first)[:n]
     per_doc: dict[int, int] = {}
+    for f in taken:
+        per_doc[f.document_id] = per_doc.get(f.document_id, 0) + 1
+    skip = {f.row_id for f in taken}
     for f in fused:
         if len(taken) >= n:
             break
-        if per_doc.get(f.document_id, 0) >= max_per_doc:
+        if f.row_id in skip or per_doc.get(f.document_id, 0) >= max_per_doc:
             continue
         per_doc[f.document_id] = per_doc.get(f.document_id, 0) + 1
         taken.append(f)

@@ -14,9 +14,13 @@ from psycopg_pool import AsyncConnectionPool
 from pg_retrieve.api.errors import unauthenticated
 from pg_retrieve.auth import store
 from pg_retrieve.auth.model import Caller
+from pg_retrieve.chat import Chat
 from pg_retrieve.config import Config
 from pg_retrieve.embedding import Embedder
+from pg_retrieve.search import pipeline
+from pg_retrieve.search.expansion import Expander
 from pg_retrieve.search.legs import QueryVectors
+from pg_retrieve.search.rerank import Reranker
 from pg_retrieve.telemetry import Telemetry
 
 
@@ -30,6 +34,21 @@ class Service:
     static_groups: store.StaticSource | None
     embedders: Mapping[str, Embedder] = field(default_factory=dict)
     query_vectors: QueryVectors = field(default_factory=lambda: QueryVectors(0))
+    chats: Mapping[str, Chat] = field(default_factory=dict)
+    expander: Expander = field(default_factory=lambda: Expander(0))
+    reranker: Reranker = field(default_factory=lambda: Reranker(0))
+
+    def search_context(self) -> pipeline.Context:
+        return pipeline.Context(
+            self.config,
+            self.pool,
+            self.embedders,
+            self.query_vectors,
+            self.telemetry.tracer,
+            self.chats,
+            self.expander,
+            self.reranker,
+        )
 
 
 def service(request: Request) -> Service:

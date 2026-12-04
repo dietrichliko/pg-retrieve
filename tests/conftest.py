@@ -78,11 +78,18 @@ def embedders() -> dict[str, Any] | None:
 
 
 @pytest.fixture
+def chats() -> dict[str, Any] | None:
+    """Chat models for `client` instead of the configured ones; a test module overrides it."""
+    return None
+
+
+@pytest.fixture
 def client(
     schema: str,
     test_dsn: str,
     config_overrides: dict[str, Any],
     embedders: dict[str, Any] | None,
+    chats: dict[str, Any] | None,
 ) -> Iterator[TestClient]:
     """The service on a fresh schema; `root` and the group `local:ops` are admins."""
     base: dict[str, Any] = {
@@ -92,7 +99,7 @@ def client(
     }
     config = Config.model_validate(_merge(base, config_overrides))
     tel = setup_telemetry(config, {})
-    app = create_app(config, conninfo=test_dsn, telemetry=tel, embedders=embedders)
+    app = create_app(config, conninfo=test_dsn, telemetry=tel, embedders=embedders, chats=chats)
     with TestClient(app) as c:
         yield c
     tel.shutdown()

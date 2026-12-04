@@ -28,6 +28,8 @@ from pydantic import (
     model_validator,
 )
 
+from pg_retrieve.prompts import BUILTIN as BUILTIN_PROMPTS
+
 CONFIG_FILE_VAR = "PG_RETRIEVE_CONFIG"
 ENV_PREFIX = "PGR_"
 ENV_DELIMITER = "__"
@@ -223,6 +225,7 @@ class ChatModel(Section):
     model: str
     max_tokens: int = Field(256, ge=1)
     temperature: float = Field(0.0, ge=0.0)
+    extra_body: dict[str, Any] = {}  # merged into every request body (14.3)
 
 
 class LocalModels(Section):
@@ -308,9 +311,16 @@ class ChangesConfig(Section):
 # search (13, 14.4) -----------------------------------------------------------------
 
 
+class LegWeights(Section):
+    lex: float = Field(1.0, gt=0, le=10)
+    vec: float = Field(1.0, gt=0, le=10)
+
+
 class RrfConfig(Section):
     k: int = Field(60, ge=1)
     top_bonus: float = Field(0.0, ge=0)
+    leg_weights: LegWeights = LegWeights()
+    protect_k: int = Field(0, ge=0)
 
 
 class VecConfig(Section):
@@ -427,7 +437,15 @@ class Config(Section):
     mcp: McpConfig = McpConfig()
     telemetry: TelemetryConfig = TelemetryConfig()
     extensions: ExtensionsConfig = ExtensionsConfig()
-    prompts: dict[str, Prompt] = {}
+    prompts: dict[str, Prompt] = Field(
+        default_factory=lambda: {n: Prompt.model_validate(p) for n, p in BUILTIN_PROMPTS.items()}
+    )
+
+    @field_validator("prompts", mode="before")
+    @classmethod
+    def _shipped_prompts(cls, v: Any) -> Any:
+        """The shipped prompts under the configured ones (14.5)."""
+        return {**BUILTIN_PROMPTS, **v} if isinstance(v, dict) else v
 
     @model_validator(mode="after")
     def _references(self) -> Config:
