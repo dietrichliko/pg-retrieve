@@ -76,6 +76,9 @@ def create_app(
     endpoints: dict[str, Endpoint] = {}  # the clients built here, shared by the models
     models = embedders if embedders is not None else embedding.build(config, None, endpoints)
     chat_models = chats if chats is not None else chat.build(config, None, endpoints)
+    for ep in endpoints.values():  # model spans and content capture (15.3, 15.5)
+        ep.tracer = tel.tracer
+        ep.capture = tel.capture_content
     mcp_endpoint = mcp_server.Endpoint(mcp_server.build(config.mcp), config.mcp)
 
     @asynccontextmanager

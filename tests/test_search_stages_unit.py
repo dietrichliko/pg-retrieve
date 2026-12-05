@@ -8,10 +8,20 @@ from typing import Any
 
 import httpx
 import pytest
+from opentelemetry.sdk.trace import TracerProvider
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from pg_retrieve.chat import Answer, ChatError, OpenAIChat
-from pg_retrieve.config import ChatModel, EndpointConfig, ExpandConfig, Prompt, RerankConfig
-from pg_retrieve.embedding.openai import Endpoint
+from pg_retrieve.config import (
+    ChatModel,
+    EmbeddingModel,
+    EndpointConfig,
+    ExpandConfig,
+    Prompt,
+    RerankConfig,
+)
+from pg_retrieve.embedding.openai import Endpoint, OpenAIEmbedder
 from pg_retrieve.search import fusion
 from pg_retrieve.search.expansion import Expander, ExpansionError, parse
 from pg_retrieve.search.legs import Hit
@@ -248,3 +258,97 @@ def test_cut_with_protected_first() -> None:
     same_doc = fusion.fuse([fusion.RankedList("lex", "q", "c", 1.0, hits(1, 2, 3, doc=7))], 60)
     got = fusion.cut(same_doc, 2, 3, [same_doc[2]])
     assert [f.row_id for f in got] == [3, 1]  # the protected chunk counts for its document
+
+
+# model spans (15.2, 15.3) ----------------------------------------------------------------
+
+
+def traced_endpoint(
+    handler: Any, capture: bool = False
+) -> tuple[Endpoint, InMemorySpanExporter, TracerProvider]:
+    exporter = InMemorySpanExporter()
+    provider = TracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    ep = Endpoint(
+        "gw", EndpointConfig(base_url="http://models.example/v1"), None,
+        httpx.MockTransport(handler),
+    )  # fmt: skip
+    ep.tracer = provider.get_tracer("test")
+    ep.capture = capture
+    return ep, exporter, provider
+
+
+def test_chat_span_and_traceparent() -> None:
+    headers: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        headers.append(request.headers.get("traceparent", ""))
+        return httpx.Response(
+            200,
+            json={
+                "model": "gemma-served",
+                "choices": [{"message": {"content": "lex: a"}}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 3},
+            },
+        )
+
+    ep, exporter, provider = traced_endpoint(handler)
+    spec = ChatModel(backend="openai", endpoint="gw", model="gemma")
+    with provider.get_tracer("test").start_as_current_span("search.expand") as parent:
+        asyncio.run(OpenAIChat("small", spec, ep).complete("secret prompt", "secret query"))
+    (span,) = [s for s in exporter.get_finished_spans() if s.name == "chat gemma"]
+    a = dict(span.attributes or {})
+    assert a["gen_ai.operation.name"] == "chat"
+    assert a["gen_ai.provider.name"] == "openai"
+    assert a["gen_ai.request.model"] == "gemma"
+    assert a["gen_ai.response.model"] == "gemma-served"
+    assert (a["gen_ai.usage.input_tokens"], a["gen_ai.usage.output_tokens"]) == (12, 3)
+    assert a["server.address"] == "models.example"
+    assert "gen_ai.input.messages" not in a  # capture is off
+    assert span.parent is not None
+    assert span.parent.span_id == parent.get_span_context().span_id
+    trace_id = format(span.context.trace_id, "032x")
+    span_id = format(span.context.span_id, "016x")
+    (sent,) = headers
+    assert sent.startswith(f"00-{trace_id}-{span_id}-")  # the chat span is the parent
+
+
+def test_chat_span_capture_and_errors() -> None:
+    def ok(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"choices": [{"message": {"content": "yes"}}]})
+
+    ep, exporter, _ = traced_endpoint(ok, capture=True)
+    spec = ChatModel(backend="openai", endpoint="gw", model="m")
+    asyncio.run(OpenAIChat("m", spec, ep).complete("sys", "user"))
+    a = dict(exporter.get_finished_spans()[0].attributes or {})
+    assert json.loads(str(a["gen_ai.input.messages"]))[1] == {"role": "user", "content": "user"}
+    assert json.loads(str(a["gen_ai.output.messages"])) == [{"role": "assistant", "content": "yes"}]
+
+    def down(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(503)
+
+    ep, exporter, _ = traced_endpoint(down)
+    with pytest.raises(ChatError):
+        asyncio.run(OpenAIChat("m", spec, ep).complete("s", "u"))
+    (span,) = exporter.get_finished_spans()
+    assert (span.attributes or {})["error.type"] == "ChatError"
+    assert span.status.status_code.name == "ERROR"
+    assert not span.events  # no exception text recorded
+
+
+def test_embeddings_span() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        n = len(json.loads(request.content)["input"])
+        data = [{"index": i, "embedding": [1.0, 0.0]} for i in range(n)]
+        return httpx.Response(200, json={"data": data, "usage": {"prompt_tokens": 7}})
+
+    ep, exporter, _ = traced_endpoint(handler)
+    spec = EmbeddingModel(
+        backend="openai", endpoint="gw", model="emb", repository="r", revision="1",
+        dimension=2, max_input_tokens=10,
+    )  # fmt: skip
+    asyncio.run(OpenAIEmbedder("e", spec, ep).embed(["a", "b", "c"]))
+    (span,) = exporter.get_finished_spans()
+    assert span.name == "embeddings emb"
+    a = dict(span.attributes or {})
+    assert (a["pg_retrieve.batch_size"], a["gen_ai.usage.input_tokens"]) == (3, 7)

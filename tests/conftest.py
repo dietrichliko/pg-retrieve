@@ -17,6 +17,8 @@ import psycopg
 import pytest
 from fastapi.testclient import TestClient
 from helpers import Cli, token_for
+from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from psycopg import sql
 
 from pg_retrieve import cli
@@ -84,12 +86,19 @@ def chats() -> dict[str, Any] | None:
 
 
 @pytest.fixture
+def spans() -> InMemorySpanExporter:
+    """The spans `client` finished (15.3)."""
+    return InMemorySpanExporter()
+
+
+@pytest.fixture
 def client(
     schema: str,
     test_dsn: str,
     config_overrides: dict[str, Any],
     embedders: dict[str, Any] | None,
     chats: dict[str, Any] | None,
+    spans: InMemorySpanExporter,
 ) -> Iterator[TestClient]:
     """The service on a fresh schema; `root` and the group `local:ops` are admins."""
     base: dict[str, Any] = {
@@ -99,7 +108,7 @@ def client(
         "lexical": {"bm25": {"check_interval_s": 0}},  # and the statistics refresh
     }
     config = Config.model_validate(_merge(base, config_overrides))
-    tel = setup_telemetry(config, {})
+    tel = setup_telemetry(config, {}, span_processors=[SimpleSpanProcessor(spans)])
     app = create_app(config, conninfo=test_dsn, telemetry=tel, embedders=embedders, chats=chats)
     with TestClient(app) as c:
         yield c

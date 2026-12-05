@@ -173,10 +173,7 @@ async def search(
                 out = await _search(ctx, conn, who, req)
         except TimeoutError as exc:
             raise SearchError(503, "search_timeout", "the search took too long") from exc
-        span.set_attribute("pg_retrieve.search.mode", req.mode)
-        span.set_attribute("pg_retrieve.search.lex_queries", len(out["queries"]["lex"]))
-        span.set_attribute("pg_retrieve.search.vec_queries", len(out["queries"]["vec"]))
-        span.set_attribute("pg_retrieve.search.hits", [h["chunk_id"] for h in out["hits"]])
+        _search_attributes(span, ctx.config, req, out)
         ctx_span = span.get_span_context()
         out["trace_id"] = format(ctx_span.trace_id, "032x") if ctx_span.is_valid else None
     return out
@@ -199,7 +196,13 @@ async def _search(
     sc = await scope_mod.resolve(conn, who, req.collections, req.index, req.filters)
     _check_fields(req.fields, sc.targets)
     lap("scope")
-    exp_status, exp_prompt, expansion = await _expand(ctx, req, sc.targets)
+    with ctx.tracer.start_as_current_span("search.expand") as span:
+        exp_status, exp_prompt, expansion = await _expand(ctx, req, sc.targets)
+        _stage_status(span, exp_status)
+        if expansion is not None:
+            span.set_attribute("pg_retrieve.expand.lex", len(expansion.lex))
+            span.set_attribute("pg_retrieve.expand.vec", len(expansion.vec))
+            span.set_attribute("pg_retrieve.expand.hyde", expansion.hyde is not None)
     lap("expand")
     lex_q, vec_q = plan(req, config, expansion)
     ranker = req.lex_ranker or config.lexical.ranker
@@ -248,23 +251,36 @@ async def _search(
         "vec": given.vec or cfg.rrf.leg_weights.vec,
     }
     n = max(cfg.fuse_k, req.limit)
-    fused = fusion.fuse(lists, cfg.rrf.k, cfg.rrf.top_bonus, weights)
     protect = req.protect if req.protect is not None else cfg.rrf.protect_k
     if req.protect is not None and req.protect > cfg.limit_max:
         raise SearchError(422, "invalid", f"protect is at most {cfg.limit_max}")
     protect = min(protect, n) if expansion is not None else 0
-    first: list[Fused] = []
-    if protect:
-        by_id = {f.row_id: f for f in fused}
-        own = fusion.fuse(originals, cfg.rrf.k, cfg.rrf.top_bonus, weights)
-        first = [by_id[f.row_id] for f in fusion.cut(own, max_per_doc, protect)]
-        for f in first:
-            f.protected = True
-    candidates = fusion.cut(fused, max_per_doc, n, first)
+    with ctx.tracer.start_as_current_span("search.fuse") as span:
+        fused = fusion.fuse(lists, cfg.rrf.k, cfg.rrf.top_bonus, weights)
+        first: list[Fused] = []
+        if protect:
+            by_id = {f.row_id: f for f in fused}
+            own = fusion.fuse(originals, cfg.rrf.k, cfg.rrf.top_bonus, weights)
+            first = [by_id[f.row_id] for f in fusion.cut(own, max_per_doc, protect)]
+            for f in first:
+                f.protected = True
+        candidates = fusion.cut(fused, max_per_doc, n, first)
+        span.set_attribute("pg_retrieve.lists", len(lists))
+        span.set_attribute("pg_retrieve.candidates.in", len(fused))
+        span.set_attribute("pg_retrieve.candidates.out", len(candidates))
+        span.set_attribute("pg_retrieve.protected", len(first))
+        _stage_status(span, "ok")
     lap("fuse")
 
+    if req.expand_hits:  # no package provides the hook yet (13.7)
+        with ctx.tracer.start_as_current_span("search.expand_hits") as span:
+            _stage_status(span, "unavailable")
     rows = await _rows(conn, candidates)
-    rerank_status, rerank_scores, finals = await _rerank(ctx, req, candidates, rows)
+    with ctx.tracer.start_as_current_span("search.rerank") as span:
+        rerank_status, rerank_scores, finals = await _rerank(ctx, req, candidates, rows)
+        _stage_status(span, rerank_status)
+        span.set_attribute("pg_retrieve.candidates.in", len(candidates))
+        span.set_attribute("pg_retrieve.scored", sum(x is not None for x in rerank_scores))
     order = sorted(range(len(candidates)), key=lambda i: (-finals[i], i))
     if rerank_status != "ok":
         order = list(range(len(candidates)))  # a partial rerank never reorders (13.8)
@@ -302,6 +318,46 @@ async def _search(
         "notes": notes,
         "timings_ms": timings,
     }
+
+
+def _stage_status(span: trace.Span, status: Status) -> None:
+    """`ok`, `partial`, `failed`, or `skipped` with the reason (15.3)."""
+    if status in ("off", "unavailable"):
+        span.set_attribute("pg_retrieve.stage.status", "skipped")
+        span.set_attribute("pg_retrieve.stage.reason", status)
+    else:
+        span.set_attribute("pg_retrieve.stage.status", status)
+
+
+def _search_attributes(
+    span: trace.Span, config: Config, req: SearchRequest, out: dict[str, Any]
+) -> None:
+    """Ids, sizes and switches of a search (15.3); its texts only with capture (15.5)."""
+    indexes = out["indexes"]
+    lex, vec = out["queries"]["lex"], out["queries"]["vec"]
+    attrs: dict[str, Any] = {
+        "pg_retrieve.collections": list(indexes),
+        "pg_retrieve.indexes": [v["index"] for v in indexes.values()],
+        "pg_retrieve.fingerprints": [v["fingerprint"] or "" for v in indexes.values()],
+        "pg_retrieve.config_hash": config.config_hash,
+        "pg_retrieve.search.mode": req.mode,
+        "pg_retrieve.search.limit": req.limit,
+        "pg_retrieve.search.expansion": out["stages"]["expansion"],
+        "pg_retrieve.search.rerank": out["stages"]["rerank"],
+        "pg_retrieve.search.expand_hits": req.expand_hits,
+        "pg_retrieve.search.lex_ranker": out["lex_ranker"] or "",
+        "pg_retrieve.search.lex_queries": len(lex),
+        "pg_retrieve.search.vec_queries": len(vec),
+        "pg_retrieve.search.lex_query_lengths": [len(q["text"]) for q in lex],
+        "pg_retrieve.search.vec_query_lengths": [len(q["text"]) for q in vec],
+        "pg_retrieve.search.hit_count": len(out["hits"]),
+        "pg_retrieve.search.hits": [h["chunk_id"] for h in out["hits"]],
+    }
+    if config.telemetry.capture_content:
+        attrs["pg_retrieve.search.query"] = req.query or ""
+        attrs["pg_retrieve.search.lex_texts"] = [q["text"] for q in lex]
+        attrs["pg_retrieve.search.vec_texts"] = [q["text"] for q in vec]
+    span.set_attributes(attrs)
 
 
 async def _expand(
@@ -445,14 +501,35 @@ async def _run(
     """Every list on its own pooled connection, `search.leg_concurrency` at a time (13.10)."""
     gate = asyncio.Semaphore(ctx.config.search.leg_concurrency)
 
-    async def one(fn: _Job) -> legs.LegResult | None:
-        async with gate, ctx.pool.connection() as c:
-            try:
-                return await fn(c)
-            except QueryCanceled:
-                return None
+    async def one(leg: fusion.Leg, q: Planned, t: Target, fn: _Job) -> legs.LegResult | None:
+        with ctx.tracer.start_as_current_span(f"search.{leg}") as span:
+            span.set_attributes(
+                {
+                    "pg_retrieve.collection": t.collection,
+                    "pg_retrieve.index": t.index.name,
+                    "pg_retrieve.query.source": q.source,
+                    "pg_retrieve.query.expanded": q.expanded,
+                    "pg_retrieve.query.length": len(q.text),
+                    "pg_retrieve.query.weight": q.weight,
+                }
+            )
+            async with gate, ctx.pool.connection() as c:
+                try:
+                    res = await fn(c)
+                except QueryCanceled:
+                    _stage_status(span, "failed")
+                    span.set_attribute("error.type", "statement_timeout")
+                    return None
+            span.set_attribute("pg_retrieve.candidates.out", len(res.hits))
+            if res.ranker:
+                span.set_attribute("pg_retrieve.lex_ranker", res.ranker)
+            if leg == "vec":
+                span.set_attribute("pg_retrieve.vec.exact", res.exact)
+                span.set_attribute("pg_retrieve.vec.cut_short", res.cut_short)
+            _stage_status(span, "ok")
+            return res
 
-    results = await asyncio.gather(*(one(fn) for *_, fn in jobs))
+    results = await asyncio.gather(*(one(*job) for job in jobs))
     done = [r for r in results if r is not None]
     if len(done) < len(results):
         raise SearchError(503, "search_timeout", "a search leg exceeded the database timeout")

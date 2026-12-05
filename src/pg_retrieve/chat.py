@@ -7,12 +7,14 @@ missing here reports itself `unavailable`.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from pg_retrieve.config import ChatModel, Config
 from pg_retrieve.embedding import EmbeddingError, endpoint
+from pg_retrieve.embedding.openai import record_usage
 
 if TYPE_CHECKING:
     from pg_retrieve.embedding.openai import Endpoint
@@ -72,18 +74,27 @@ class OpenAIChat:
         if top_logprobs:
             body["logprobs"] = True
             body["top_logprobs"] = top_logprobs
-        try:
-            out = await self.endpoint.post("chat/completions", body)
-        except EmbeddingError as exc:  # the endpoint client's errors
-            raise ChatError(str(exc)) from exc
-        try:
-            choice = out["choices"][0]
-            text = choice["message"].get("content") or ""
-            if not isinstance(text, str):
-                raise TypeError("content is not text")
-        except (KeyError, IndexError, TypeError, AttributeError) as exc:
-            raise ChatError(f"{self.name}: unexpected response shape") from exc
-        return Answer(text, _first_top_logprobs(choice) if top_logprobs else None)
+        with self.endpoint.model_span("chat", self.spec.model) as span:
+            span.set_attribute("gen_ai.request.max_tokens", body["max_tokens"])
+            span.set_attribute("gen_ai.request.temperature", body["temperature"])
+            if self.endpoint.capture:  # content capture is opt-in (15.5)
+                span.set_attribute("gen_ai.input.messages", json.dumps(body["messages"]))
+            try:
+                out = await self.endpoint.post("chat/completions", body)
+            except EmbeddingError as exc:  # the endpoint client's errors
+                raise ChatError(str(exc)) from exc
+            record_usage(span, out)
+            try:
+                choice = out["choices"][0]
+                text = choice["message"].get("content") or ""
+                if not isinstance(text, str):
+                    raise TypeError("content is not text")
+            except (KeyError, IndexError, TypeError, AttributeError) as exc:
+                raise ChatError(f"{self.name}: unexpected response shape") from exc
+            if self.endpoint.capture:
+                answer = [{"role": "assistant", "content": text}]
+                span.set_attribute("gen_ai.output.messages", json.dumps(answer))
+            return Answer(text, _first_top_logprobs(choice) if top_logprobs else None)
 
 
 def _first_top_logprobs(choice: Any) -> list[tuple[str, float]] | None:

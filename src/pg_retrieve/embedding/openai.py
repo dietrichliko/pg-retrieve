@@ -8,10 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import math
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from typing import Any
 
 import httpx
+from opentelemetry import propagate, trace
+from opentelemetry.trace import Span, SpanKind, Status, StatusCode
 
 from pg_retrieve.config import EmbeddingModel, EndpointConfig
 from pg_retrieve.embedding.errors import EmbeddingError, PermanentEmbeddingError
@@ -41,6 +44,30 @@ class Endpoint:
             transport=transport,
         )
         self.limit = asyncio.Semaphore(cfg.max_concurrency)
+        self.host = httpx.URL(cfg.base_url).host
+        self.tracer: trace.Tracer = trace.NoOpTracer()  # the service sets its own (15.3)
+        self.capture = False  # telemetry.capture_content (15.5)
+
+    @contextmanager
+    def model_span(self, operation: str, model: str) -> Iterator[Span]:
+        """A GenAI client span for one model call (15.3); ids and numbers only."""
+        with self.tracer.start_as_current_span(
+            f"{operation} {model}",
+            kind=SpanKind.CLIENT,
+            record_exception=False,  # messages may quote the endpoint's answer
+            set_status_on_exception=False,
+        ) as span:
+            span.set_attribute("gen_ai.operation.name", operation)
+            span.set_attribute("gen_ai.provider.name", "openai")
+            span.set_attribute("gen_ai.request.model", model)
+            if self.host:
+                span.set_attribute("server.address", self.host)
+            try:
+                yield span
+            except Exception as exc:
+                span.set_attribute("error.type", type(exc).__name__)
+                span.set_status(Status(StatusCode.ERROR))
+                raise
 
     async def post(self, path: str, body: dict[str, Any]) -> Any:
         return await self._send("POST", path, body)
@@ -49,9 +76,11 @@ class Endpoint:
         return await self._send("GET", path, None)
 
     async def _send(self, method: str, path: str, body: dict[str, Any] | None) -> Any:
+        headers: dict[str, str] = {}
+        propagate.inject(headers)  # the model span's trace context (15.2)
         async with self.limit:
             try:
-                r = await self.client.request(method, path, json=body)
+                r = await self.client.request(method, path, json=body, headers=headers)
             except httpx.TimeoutException as exc:
                 raise EmbeddingError(f"{self.name}: timed out") from exc
             except httpx.HTTPError as exc:
@@ -96,10 +125,16 @@ class OpenAIEmbedder:
     async def embed(self, texts: Sequence[str]) -> list[list[float]]:
         if not texts:
             return []
-        out = await self.endpoint.post(
-            "embeddings",
-            {"model": self.spec.model, "input": list(texts), "encoding_format": "float"},
-        )
+        with self.endpoint.model_span("embeddings", self.spec.model) as span:
+            span.set_attribute("pg_retrieve.batch_size", len(texts))
+            out = await self.endpoint.post(
+                "embeddings",
+                {"model": self.spec.model, "input": list(texts), "encoding_format": "float"},
+            )
+            record_usage(span, out)
+            return self._vectors(out, texts)
+
+    def _vectors(self, out: Any, texts: Sequence[str]) -> list[list[float]]:
         try:
             data = sorted(out["data"], key=lambda d: d["index"])
             vectors = [[float(x) for x in d["embedding"]] for d in data]
@@ -136,6 +171,22 @@ class OpenAIEmbedder:
             self.status = "degraded: not listed by GET /models"
             return
         self.status = "ok"
+
+
+def record_usage(span: Span, out: Any) -> None:
+    """The response model and token counts, when the endpoint reports them."""
+    if not isinstance(out, dict):
+        return
+    if isinstance(out.get("model"), str):
+        span.set_attribute("gen_ai.response.model", out["model"])
+    usage = out.get("usage")
+    if isinstance(usage, dict):
+        for key, attr in (
+            ("prompt_tokens", "gen_ai.usage.input_tokens"),
+            ("completion_tokens", "gen_ai.usage.output_tokens"),
+        ):
+            if isinstance(usage.get(key), int):
+                span.set_attribute(attr, usage[key])
 
 
 def _unit(v: list[float]) -> list[float]:
