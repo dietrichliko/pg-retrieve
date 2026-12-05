@@ -35,6 +35,7 @@ from pg_retrieve.api import registry as registry_api
 from pg_retrieve.api import search as search_api
 from pg_retrieve.api.deps import CallerDep, Service, ServiceDep
 from pg_retrieve.api.routes import router
+from pg_retrieve.auth import lookups
 from pg_retrieve.auth.oidc import Verifier
 from pg_retrieve.auth.store import StaticSource
 from pg_retrieve.chat import Chat
@@ -66,11 +67,13 @@ def create_app(
     embedders: dict[str, Embedder] | None = None,
     chats: dict[str, Chat] | None = None,
     oidc_transport: httpx.AsyncBaseTransport | None = None,
+    ldap_connect: Mapping[str, lookups.Connect] | None = None,
 ) -> FastAPI:
     """Build the application. `conninfo` empty means the libpq variables (14.2).
 
     `embedders` and `chats` replace the models built from the configuration, and
-    `oidc_transport` carries the OIDC discovery and JWKS requests (tests).
+    `oidc_transport` carries the OIDC discovery, JWKS and Authentik requests, and
+    `ldap_connect` replaces LDAP connections per source key (tests).
     """
     tel = telemetry or setup_telemetry(config)
     missing = [p for p in config.auth.providers if p not in IMPLEMENTED_PROVIDERS]
@@ -85,6 +88,10 @@ def create_app(
         ep.capture = tel.capture_content
     mcp_endpoint = mcp_server.Endpoint(mcp_server.build(config.mcp), config.mcp)
     oidc = "oidc" in config.auth.providers and config.auth.issuers
+    # built now so that a missing bonsai or secret fails at once; the pool comes later
+    group_lookups = lookups.build(
+        config.auth, None, transport=oidc_transport, ldap_connect=ldap_connect
+    )
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -115,7 +122,9 @@ def create_app(
             Expander(caches.expansions),
             Reranker(caches.rerank_scores),
             Verifier(config.auth, oidc_transport) if oidc else None,
+            group_lookups,
         )
+        group_lookups.pool = pool
         verifier = app.state.service.verifier
         stop = asyncio.Event()
         workers = [
@@ -139,6 +148,7 @@ def create_app(
             await asyncio.gather(checks, *extra, *workers, return_exceptions=True)
             if verifier:
                 await verifier.close()
+            await group_lookups.close()
             await embedding.close_endpoints(endpoints)
             await pool.close()
             if telemetry is None:
@@ -172,6 +182,8 @@ def create_app(
         body = {"status": "ok" if ok else "unavailable", **checks, **_models_state(svc)}
         if svc.verifier is not None:  # like models, issuers never make it unready (1.12)
             body["issuers"] = svc.verifier.status()
+        if svc.lookups is not None and svc.lookups.by_issuer:
+            body["group_sources"] = svc.lookups.status()
         return JSONResponse(body, 200 if ok else 503)  # models never make it unready (14.7)
 
     @app.get("/info")

@@ -118,6 +118,8 @@ class Caller:
     collection_pattern: str | None
     listed_admin: bool  # the subject or a group is in auth.admins
     memberships: tuple[Membership, ...] = ()
+    issuer: str | None = None  # the OIDC issuer of the principal, for group lookups
+    username: str | None = None  # the user name those lookups use (1.12)
 
     @property
     def restricted(self) -> bool:

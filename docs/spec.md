@@ -351,7 +351,7 @@ Decided here, change if wrong:
 - No anonymous access (decided 2026-11-16): social login through CERN SSO covers
   outside readers.
 - Bulk loads go through the API with precomputed vectors (decided 2026-11-16), see 1.6.
-- OIDC with PyJWT, LDAP with ldap3 as an optional extra, and the `/ui/me` page signing
+- OIDC with PyJWT, LDAP with bonsai as an optional extra, and the `/ui/me` page signing
   in with PKCE in the browser (decided 2026-12-05), see 1.12.
 
 ### 1.12 OIDC and group sources: implementation (decided 2026-12-05)
@@ -363,10 +363,11 @@ this step.
 
 - JWTs are checked with PyJWT (`PyJWT[crypto]`, a core dependency). Discovery
   documents and JWKS are fetched with httpx, which the service already uses.
-- The `ldap` source uses ldap3, a pure-Python client, in the optional extra `ldap`
-  (`pip install pg-retrieve[ldap]`). A configuration with an `ldap` source on an install
-  without the extra fails at start with a message naming the extra. ldap3 is
-  synchronous; lookups run in a thread.
+- The `ldap` source uses bonsai, an asyncio-native client whose Linux wheels bundle
+  OpenLDAP's libldap, in the optional extra `ldap` (`pip install pg-retrieve[ldap]`). A
+  configuration with an `ldap` source on an install without the extra fails at start
+  with a message naming the extra. ldap3 was the first choice and was replaced on
+  2026-12-05: its last release is from 2021 and it relies on deprecated pyasn1 APIs.
 - The `authentik` source uses httpx.
 
 **Issuer configuration** (`auth.issuers.<name>`):
@@ -462,6 +463,7 @@ nothing (fail closed), as in 1.4. `/ready` lists each source's last failure.
 | `group_name_attr` | `cn` | the attribute that becomes the group name, after `prefix` |
 | `nested` | false | include groups reached through other groups |
 | `timeout_ms` | 5000 | per lookup |
+| `ca_file` | null | CA bundle for the server certificate; null: libldap's default trust store |
 
 - `{username}` and `{user_dn}` are escaped for LDAP filters (RFC 4515) before they are
   substituted.
@@ -503,7 +505,8 @@ on to the core. The core accepts it when its `aud` is in `audiences`; it does no
 exchange itself.
 
 **Tests.** A test issuer with a generated RSA key, its discovery document and JWKS
-served through an httpx mock transport; ldap3's mock strategy for the `ldap` source;
+served through an httpx mock transport; a fake directory for the `ldap` source, and
+an OpenLDAP container for an integration test;
 an httpx mock for Authentik. No network.
 
 **Settled when implementing (2026-12-05).**
@@ -523,12 +526,28 @@ an httpx mock for Authentik. No network.
   later does not undo it. A remembered token whose principal was deleted signs in again.
 - `/ready` reports `issuers` as `{name: ok | unavailable}`; like models, they never make
   the service unready.
+- A lookup source's `principal_groups.source` is `<source>:<prefix without the colon>`
+  (`ldap:egroup`, `authentik:authentik`). Lookups happen for any request of a principal
+  with an issuer, whatever the token, after the static and claim groups. `/ready`
+  reports `group_sources` as `{key: {status: ok | failing, last_failure}}`.
+- The `ldap` source searches groups with paged results (500 per page), so a user in
+  hundreds of e-groups is not cut at the server's size limit. The `authentik` source
+  has a fixed 5 s timeout and sends `include_groups=true`.
+- The `ldap` source talks TLS only: `ldaps://`, or StartTLS on `ldap://`, with the
+  certificate and host name verified. `ca_file` names a CA bundle where the server's
+  CA is not in the default trust store (a container image without the CERN CA).
+- Tests: a fake directory for the unit tests, and `scripts/test-ldap.sh` starting an
+  OpenLDAP with a throwaway CA for live tests (LDAPS, StartTLS, bind, an untrusted
+  certificate, paging), run in CI as well.
+- The service builds its lookup sources at start: a missing bonsai or a missing secret
+  stops it there, not at the first request.
 
 **To verify at CERN** (`docs/cern-infrastructure.md`): the `sub` and user-name claims of
 CERN SSO tokens; the `aud` of an access token for an application registered in the
 application portal, and whether a token passed on by pg-retrieve-agent needs token
 exchange; access-token lifetime; CORS on the token endpoint for a public client; and,
-on xldap, anonymous bind, the user filter and the in-chain rule.
+on xldap, the user filter and a real nested lookup. Anonymous bind, TLS, paging, the
+base DNs and the in-chain rule were checked on 2026-12-05.
 
 ## 2. Lexical normaliser
 

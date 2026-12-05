@@ -80,7 +80,7 @@ async def authenticate(
         return None
     cur = await conn.execute(
         "SELECT t.id, t.label, t.role_ceiling, t.collection_pattern, t.last_used_at,"
-        "       p.id, p.subject, p.issuer, p.signed_in_at"
+        "       p.id, p.subject, p.issuer, p.signed_in_at, p.username"
         "  FROM tokens t JOIN principals p ON p.id = t.principal_id"
         " WHERE t.hash = %s AND t.revoked_at IS NULL AND NOT p.disabled"
         "   AND (t.expires_at IS NULL OR t.expires_at > now())",
@@ -89,7 +89,9 @@ async def authenticate(
     row = await cur.fetchone()
     if row is None:
         return None
-    token_id, label, ceiling, pattern, last_used, principal_id, subject, issuer, signed_in = row
+    token_id, label, ceiling, pattern, last_used, principal_id, subject, issuer, signed_in, user = (
+        row
+    )
     now = datetime.now(UTC)
     if last_used is None or now - last_used > LAST_USED_RESOLUTION:
         await conn.execute("UPDATE tokens SET last_used_at = now() WHERE id = %s", (token_id,))
@@ -98,7 +100,9 @@ async def authenticate(
     fresh = signed_in is not None and now - signed_in <= timedelta(seconds=auth.claim_max_age)
     if cfg is not None and fresh:  # claim groups of the last sign-in (1.4)
         found += await stored_claim_groups(conn, principal_id, cfg)
-    return _caller(auth, principal_id, subject, found, token_id, label, ceiling, pattern)
+    return _caller(
+        auth, principal_id, subject, found, token_id, label, ceiling, pattern, issuer, user
+    )
 
 
 def _caller(
@@ -110,6 +114,8 @@ def _caller(
     label: str,
     ceiling: str | None = None,
     pattern: str | None = None,
+    issuer: str | None = None,
+    username: str | None = None,
 ) -> Caller:
     groups = frozenset(m.name for m in found)
     return Caller(
@@ -122,6 +128,8 @@ def _caller(
         collection_pattern=pattern,
         listed_admin=listed_admin(subject, groups, auth.admins),
         memberships=tuple(sorted(found, key=lambda m: (m.name, m.source))),
+        issuer=issuer,
+        username=username,
     )
 
 
@@ -240,7 +248,10 @@ async def oidc_caller(
         if isinstance(src, ClaimGroups):  # from the token itself
             source = claim_source(src)
             found += [Membership(g, source) for g in claim_groups(claims, src.path, src.prefix)]
-    return _caller(auth, principal_id, subject, found, None, f"oidc:{issuer}")
+    username = _text_claim(claims, auth.issuers[issuer].username_claim)
+    return _caller(
+        auth, principal_id, subject, found, None, f"oidc:{issuer}", issuer=issuer, username=username
+    )
 
 
 # collections and rights (1.5) ----------------------------------------------------------

@@ -209,7 +209,7 @@ The core comes first: v1 needs it implemented before anything else can be tested
   FastMCP 2 package) and Pydantic for schemas.
 - OpenTelemetry (API, SDK, OTLP over HTTP) for traces and metrics, with the GenAI
   conventions; ids and numbers only unless content capture is switched on (spec 15).
-- OIDC: PyJWT (`PyJWT[crypto]`) for JWT checks; ldap3 for the `ldap` group source, only
+- OIDC: PyJWT (`PyJWT[crypto]`) for JWT checks; bonsai for the `ldap` group source, only
   in the optional `ldap` extra (confirmed 2026-12-05, `docs/spec.md` 1.12).
 - Configuration with Pydantic models and PyYAML (`docs/spec.md` section 14; pydantic-settings
   was tried and dropped, 14.9).

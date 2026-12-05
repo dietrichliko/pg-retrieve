@@ -92,6 +92,12 @@ def oidc_transport() -> Any:
 
 
 @pytest.fixture
+def ldap_connect() -> Any:
+    """LDAP connection factories by source key for `client` (1.12)."""
+    return None
+
+
+@pytest.fixture
 def spans() -> InMemorySpanExporter:
     """The spans `client` finished (15.3)."""
     return InMemorySpanExporter()
@@ -106,6 +112,7 @@ def client(
     chats: dict[str, Any] | None,
     spans: InMemorySpanExporter,
     oidc_transport: Any,
+    ldap_connect: Any,
 ) -> Iterator[TestClient]:
     """The service on a fresh schema; `root` and the group `local:ops` are admins."""
     base: dict[str, Any] = {
@@ -123,6 +130,7 @@ def client(
         embedders=embedders,
         chats=chats,
         oidc_transport=oidc_transport,
+        ldap_connect=ldap_connect,
     )
     with TestClient(app) as c:
         yield c

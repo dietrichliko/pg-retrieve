@@ -243,6 +243,26 @@ tested from this service.
   separate receiver or nowhere. Content capture (15.5) stays off towards MONIT: it is a
   shared service whose personal-data rules are not documented.
 
+## xldap: e-groups over LDAP (checked 2026-12-05)
+
+Checked from lxplus with bonsai 1.6.0 (the client of the `ldap` group source, spec
+1.12), read-only and anonymous: the root DSE, two base entries, and one group search
+for a DN that does not exist. No user was looked up.
+
+- `xldap.cern.ch` answers on LDAPS (636) and on 389 with StartTLS. **Anonymous bind
+  works** for both.
+- The server certificate verifies against the system CA bundle on lxplus (bonsai's
+  bundled libldap uses it when no `ca_file` is set), and the host name check passes
+  for the DNS alias. A container image needs the CERN CA in its trust store, or
+  `ca_file` pointing at it.
+- The paged-results control (1.2.840.113556.1.4.319) is supported.
+- `OU=Users,OU=Organic Units,DC=cern,DC=ch` and `OU=e-groups,OU=Workgroups,DC=cern,DC=ch`
+  exist, so the example of spec 1.10 has the right bases.
+- A group search with Active Directory's in-chain rule
+  (`member:1.2.840.113556.1.4.1941:=`) is accepted under the e-groups base.
+- Still open: that `(cn={username})` finds a user by login name, and the results of a
+  real nested lookup; and whether OpenShift PaaS can reach xldap.
+
 ## Support
 
 - DBOD: SNOW ticket to the DBOD service.

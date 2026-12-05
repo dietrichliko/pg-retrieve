@@ -24,6 +24,11 @@ dependencies = [
 [project.scripts]
 pg-retrieve = "pg_retrieve.cli:main"
 
+[project.optional-dependencies]
+ldap = [
+    "bonsai>=1.6",
+]
+
 [build-system]
 requires = ["uv_build>=0.13,<0.14"]
 build-backend = "uv_build"
@@ -61,6 +66,7 @@ version_files = ["src/pg_retrieve/__init__.py:__version__"]
 
 [dependency-groups]
 dev = [
+    "bonsai>=1.6",
     "commitizen>=4.19.3",
     "httpx>=0.29.0",
     "mypy>=2.4.1",
