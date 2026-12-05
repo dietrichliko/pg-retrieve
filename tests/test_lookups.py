@@ -135,6 +135,14 @@ def test_ldap_escapes_values() -> None:
     assert nested == r"(member:1.2.840.113556.1.4.1941:=CN=a\281\29,OU=U)"
 
 
+def test_ldap_ca_file_falls_back_to_ssl_cert_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("SSL_CERT_FILE", raising=False)
+    assert LdapSource(ldap_cfg(), None).ca_file is None
+    monkeypatch.setenv("SSL_CERT_FILE", "/etc/ssl/certs/ca-certificates.crt")
+    assert LdapSource(ldap_cfg(), None).ca_file == "/etc/ssl/certs/ca-certificates.crt"
+    assert LdapSource(ldap_cfg(ca_file="/own.pem"), None).ca_file == "/own.pem"
+
+
 def test_ldap_failure_is_a_lookup_error() -> None:
     d = FakeDirectory()
     d.down = True

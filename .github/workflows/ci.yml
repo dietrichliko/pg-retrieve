@@ -14,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        python: ["3.12", "3.13"]
+        python: ["3.12", "3.13", "3.14", "3.15"]
     services:
       postgres:
         image: pgvector/pgvector:0.8.2-pg17
@@ -45,6 +45,28 @@ jobs:
         run: scripts/test-ldap.sh start | sed 's/^export //; s/'"'"'//g' >> "$GITHUB_ENV"
       - name: Tests
         run: uv run pytest
+
+  image:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.2-pg17
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 2s --health-timeout 5s --health-retries 30
+    env:
+      PGR_TEST_DSN: host=127.0.0.1 port=5432 user=postgres password=test dbname=postgres sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build image
+        run: |
+          docker buildx build --load -f Containerfile -t pg-retrieve:ci \
+            --build-arg VERSION=ci --build-arg REVISION="${GITHUB_SHA}" .
+      - name: Smoke test
+        run: scripts/test-image.sh pg-retrieve:ci
 
   build:
     needs: check

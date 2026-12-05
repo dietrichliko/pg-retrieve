@@ -255,6 +255,11 @@ for a DN that does not exist. No user was looked up.
   bundled libldap uses it when no `ca_file` is set), and the host name check passes
   for the DNS alias. A container image needs the CERN CA in its trust store, or
   `ca_file` pointing at it.
+- Checked from inside the pg-retrieve image (python:3.14-slim, Debian's bundle at
+  `SSL_CERT_FILE`, 2026-12-05): LDAPS to xldap **fails** certificate verification,
+  while `auth.cern.ch` and `aigw.cern.ch` verify (public CAs). A CERN deployment adds
+  the CERN root and issuing CAs in an image layer of its own, or mounts them and sets
+  `ca_file` (spec 16.4).
 - The paged-results control (1.2.840.113556.1.4.319) is supported.
 - `OU=Users,OU=Organic Units,DC=cern,DC=ch` and `OU=e-groups,OU=Workgroups,DC=cern,DC=ch`
   exist, so the example of spec 1.10 has the right bases.
