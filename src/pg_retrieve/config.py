@@ -192,8 +192,8 @@ class EndpointConfig(Section):
 
 
 class EmbeddingModel(Section):
-    backend: Literal["openai", "local"]
-    endpoint: str | None = None
+    backend: Literal["openai"] = "openai"
+    endpoint: str | None = None  # None: the service never calls it, workers fill (14.3)
     model: str
     repository: str
     revision: str
@@ -220,23 +220,18 @@ class EmbeddingModel(Section):
 
 
 class ChatModel(Section):
-    backend: Literal["openai", "local"]
-    endpoint: str | None = None
+    backend: Literal["openai"] = "openai"
+    endpoint: str
     model: str
     max_tokens: int = Field(256, ge=1)
     temperature: float = Field(0.0, ge=0.0)
     extra_body: dict[str, Any] = {}  # merged into every request body (14.3)
 
 
-class LocalModels(Section):
-    model_dir: str | None = None
-
-
 class ModelsConfig(Section):
     endpoints: dict[str, EndpointConfig] = {}
     embedding: dict[str, EmbeddingModel] = {}
     chat: dict[str, ChatModel] = {}
-    local: LocalModels = LocalModels()
 
     @model_validator(mode="after")
     def _endpoints(self) -> ModelsConfig:
@@ -245,11 +240,8 @@ class ModelsConfig(Section):
             **{f"chat.{k}": v for k, v in self.chat.items()},
         }
         for name, model in named.items():
-            if model.backend == "openai":
-                if model.endpoint is None:
-                    raise ValueError(f"models.{name}: the openai backend needs an endpoint")
-                if model.endpoint not in self.endpoints:
-                    raise ValueError(f"models.{name}: unknown endpoint {model.endpoint!r}")
+            if model.endpoint is not None and model.endpoint not in self.endpoints:
+                raise ValueError(f"models.{name}: unknown endpoint {model.endpoint!r}")
         return self
 
 

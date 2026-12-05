@@ -1,9 +1,9 @@
 """Embedding backends the service can call (docs/spec.md 1.6, 14.3).
 
-The service holds one embedder per configured `openai` model. An index's documents are
+The service holds one embedder per embedding model with an `endpoint`. An index's documents are
 embedded by the server only when an available embedder exists for the index's model
 with the fingerprint the index stored (10.3); otherwise a worker posts the vectors
-(10.4). The `local` backend runs on workers only and is never built here.
+(10.4). A model without an endpoint is filled by workers only and never built here.
 """
 
 from __future__ import annotations
@@ -36,7 +36,7 @@ def build(
     env: Mapping[str, str] | None = None,
     endpoints: dict[str, Endpoint] | None = None,
 ) -> dict[str, Embedder]:
-    """One embedder per `openai` embedding model, sharing a client per endpoint.
+    """One embedder per embedding model with an endpoint, sharing a client per endpoint.
 
     `endpoints` collects the clients, so chat models can share them (`close_endpoints`).
     """
@@ -45,9 +45,8 @@ def build(
     shared = endpoints if endpoints is not None else {}
     out: dict[str, Embedder] = {}
     for name, spec in config.models.embedding.items():
-        if spec.backend != "openai":
+        if spec.endpoint is None:  # filled by workers only (14.3)
             continue
-        assert spec.endpoint is not None  # checked by the configuration
         out[name] = OpenAIEmbedder(name, spec, endpoint(config, spec.endpoint, shared, env))
     return out
 

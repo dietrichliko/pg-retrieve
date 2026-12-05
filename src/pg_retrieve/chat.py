@@ -1,8 +1,7 @@
 """Chat models for query expansion and rerank (docs/spec.md 13.3, 13.8, 14.3).
 
 The `openai` backend calls `chat/completions` through the endpoint client the embedding
-models use. `local` chat models are never built on the service; a stage whose model is
-missing here reports itself `unavailable`.
+models use. A stage whose model is missing here reports itself `unavailable`.
 """
 
 from __future__ import annotations
@@ -110,12 +109,9 @@ def build(
     env: Mapping[str, str] | None = None,
     endpoints: dict[str, Endpoint] | None = None,
 ) -> dict[str, Chat]:
-    """One client per `openai` chat model, on the shared endpoint clients."""
+    """One client per chat model, on the shared endpoint clients."""
     shared = endpoints if endpoints is not None else {}
     out: dict[str, Chat] = {}
     for name, spec in config.models.chat.items():
-        if spec.backend != "openai":
-            continue
-        assert spec.endpoint is not None  # checked by the configuration
         out[name] = OpenAIChat(name, spec, endpoint(config, spec.endpoint, shared, env))
     return out

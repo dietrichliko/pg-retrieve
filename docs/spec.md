@@ -1963,7 +1963,7 @@ replicas, so its background work is a queue in the database: the rows of
 do for the current version: chunking it (an index filled with `fill: "server"`, 3.5),
 embedding its chunks (a write with `fill: "server"`, or a chunk batch without vectors),
 or both. The server "can call" an index's model when the configuration has an embedding
-model of that name with the `openai` backend and the fingerprint stored in the index
+model of that name with an `endpoint` and the fingerprint stored in the index
 (14.3). Chunking needs no model, so a row is always queued for it; a row is queued for
 embedding only when the server can call the model, and otherwise leaves the queue once
 it is `lexical`, to wait for a worker's vectors.
@@ -3213,6 +3213,13 @@ reasons:
 
 Rules:
 
+- `backend` is optional and `openai` is its only value; the key stays so that a
+  backend for another API can be added. A configuration naming `local`, or with a
+  `models.local` section, is rejected.
+- An embedding model without `endpoint` is one the service never calls, typically
+  served by vLLM next to a worker: its indexes are filled by workers only (10.4), and
+  its query vectors cannot be made here, so its vector leg is unavailable on this
+  service. A chat model needs an endpoint.
 - An endpoint may declare `routes` beyond the OpenAI ones (only `rerank` so far, 13.8).
 - A self-hosted endpoint is a destination like any other: content goes only to the
   endpoints in configuration (CLAUDE.md "Licensing"). The worker's server runs on the

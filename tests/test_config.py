@@ -104,6 +104,20 @@ def test_model_references_are_checked() -> None:
         Config.model_validate({"index": {"defaults": {"embedding": "nope"}}})
 
 
+def test_only_endpoint_models() -> None:
+    """No in-process backend (14.3); an embedding model without endpoint is worker-only."""
+    with pytest.raises(ValueError, match="backend"):
+        Config.model_validate({"models": {"embedding": {"g": {**GEMMA, "backend": "local"}}}})
+    with pytest.raises(ValueError, match="local"):
+        Config.model_validate({"models": {"local": {"model_dir": "/models"}}})
+    with pytest.raises(ValueError, match="endpoint"):
+        Config.model_validate({"models": {"chat": {"c": {"model": "small"}}}})
+    worker = {k: v for k, v in GEMMA.items() if k not in ("backend", "endpoint")}
+    c = Config.model_validate({"models": {"embedding": {"g": worker}}})
+    assert c.models.embedding["g"].endpoint is None
+    assert c.models.embedding["g"].backend == "openai"
+
+
 def test_enabled_stage_needs_model_and_prompt() -> None:
     chat = {"backend": "openai", "endpoint": "gw", "model": "small"}
     models = {"endpoints": {"gw": {"base_url": "u"}}, "chat": {"small": chat}}
@@ -136,7 +150,7 @@ def test_fingerprint_ignores_serving_details() -> None:
     a = Config.model_validate(
         {"models": {"endpoints": {"gw": {"base_url": "u"}}, "embedding": {"g": GEMMA}}}
     )
-    local = {**GEMMA, "backend": "local", "endpoint": None, "model": "gemma.gguf"}
+    local = {**GEMMA, "endpoint": None, "model": "gemma-on-a-worker"}
     b = Config.model_validate({"models": {"embedding": {"g": local}}})
     assert a.models.embedding["g"].fingerprint == b.models.embedding["g"].fingerprint
     changed = {**GEMMA, "query_prefix": "query: "}
