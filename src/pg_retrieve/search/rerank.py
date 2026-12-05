@@ -10,6 +10,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Literal
 
+from opentelemetry import trace
+
 from pg_retrieve.chat import Chat, ChatError
 from pg_retrieve.config import Prompt, RerankConfig
 
@@ -82,6 +84,9 @@ class Reranker:
                 scores[i] = self.cache[key]
             else:
                 todo.append(i)
+        trace.get_current_span().set_attribute(
+            "pg_retrieve.cache_hits", len(candidates) - len(todo)
+        )
         gate = asyncio.Semaphore(cfg.concurrency)
 
         async def one(i: int) -> None:

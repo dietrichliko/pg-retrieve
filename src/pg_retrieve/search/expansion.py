@@ -7,6 +7,8 @@ import re
 from collections import OrderedDict
 from dataclasses import dataclass, field
 
+from opentelemetry import trace
+
 from pg_retrieve.chat import Chat, ChatError
 from pg_retrieve.config import ExpandConfig, Prompt
 
@@ -60,6 +62,7 @@ class Expander:
     ) -> Expansion:
         key = (cfg.backend, model.name, prompt_name, prompt.version, query)
         answer = self.cache.get(key)
+        trace.get_current_span().set_attribute("pg_retrieve.cache_hit", answer is not None)
         if answer is None:
             try:
                 async with asyncio.timeout(cfg.timeout_ms / 1000):

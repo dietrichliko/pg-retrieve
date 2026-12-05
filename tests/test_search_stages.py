@@ -6,7 +6,8 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from test_search_legs import MODEL, corpus, embedders, search  # noqa: F401
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from test_search_legs import COLL, MODEL, corpus, embedders, search  # noqa: F401
 
 from pg_retrieve.chat import Answer, ChatError
 
@@ -53,6 +54,10 @@ def chats(fake: FakeChat) -> dict[str, Any]:
 
 @pytest.fixture
 def config_overrides() -> dict[str, Any]:
+    return stage_config()
+
+
+def stage_config() -> dict[str, Any]:
     chat = {"backend": "openai", "endpoint": "gw", "model": "gemma"}
     return {
         "models": {
@@ -135,3 +140,66 @@ def test_rerank(client: TestClient, corpus: str, fake: FakeChat) -> None:  # noq
     body = search(client, corpus, query="charm lifetime", rerank=True).json()
     assert body["stages"]["rerank"] == "failed"
     assert body["hits"]
+
+
+# spans (15.3) ------------------------------------------------------------------------------
+
+
+def test_stage_spans(
+    client: TestClient,
+    corpus: str,  # noqa: F811
+    spans: InMemorySpanExporter,
+) -> None:
+    spans.clear()
+    body = search(client, corpus, query="lifetime quark", expand=True, rerank=True,
+                  expand_hits=True).json()  # fmt: skip
+    got = spans.get_finished_spans()
+    (top,) = [s for s in got if s.name == "search"]
+    stages = [s for s in got if s.name.startswith("search.")]
+    names = sorted({s.name for s in stages})
+    assert names == ["search.expand", "search.expand_hits", "search.fuse", "search.lex",
+                     "search.rerank", "search.vec"]  # fmt: skip
+    assert all(s.parent is not None and s.parent.span_id == top.context.span_id for s in stages)
+    n_lex, n_vec = len(body["queries"]["lex"]), len(body["queries"]["vec"])
+    assert sum(s.name == "search.lex" for s in stages) == n_lex  # one collection
+    assert sum(s.name == "search.vec" for s in stages) == n_vec
+
+    def attrs(name: str) -> dict[str, Any]:
+        (span,) = [s for s in stages if s.name == name]
+        return dict(span.attributes or {})
+
+    assert attrs("search.expand")["pg_retrieve.stage.status"] == "ok"
+    assert attrs("search.expand")["pg_retrieve.cache_hit"] is False
+    assert attrs("search.rerank")["pg_retrieve.stage.status"] == "ok"
+    assert (
+        attrs("search.rerank")["pg_retrieve.scored"]
+        == attrs("search.fuse")["pg_retrieve.candidates.out"]
+    )
+    assert attrs("search.expand_hits")["pg_retrieve.stage.reason"] == "unavailable"
+    a = dict(top.attributes or {})
+    assert a["pg_retrieve.collections"] == (COLL,)
+    assert a["pg_retrieve.search.hits"] == tuple(h["chunk_id"] for h in body["hits"])
+    assert a["pg_retrieve.search.lex_queries"] == n_lex
+    assert len(str(a["pg_retrieve.config_hash"])) == 16
+    texts = {q["text"] for q in body["queries"]["lex"] + body["queries"]["vec"]}
+    for span in got:  # ids and numbers only by default (15.1)
+        for value in (span.attributes or {}).values():
+            items = value if isinstance(value, tuple) else (value,)
+            assert not texts & {str(v) for v in items}, span.name
+
+
+@pytest.mark.parametrize(
+    "config_overrides",
+    [{**stage_config(), "telemetry": {"capture_content": True}}],
+)
+def test_content_capture(
+    client: TestClient,
+    corpus: str,  # noqa: F811
+    spans: InMemorySpanExporter,
+) -> None:
+    spans.clear()
+    search(client, corpus, query="lifetime", lex=["charm lifetime"])
+    (top,) = [s for s in spans.get_finished_spans() if s.name == "search"]
+    a = dict(top.attributes or {})
+    assert a["pg_retrieve.search.query"] == "lifetime"
+    assert "charm lifetime" in tuple(a["pg_retrieve.search.lex_texts"])  # type: ignore[arg-type]

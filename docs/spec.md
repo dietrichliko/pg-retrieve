@@ -3430,6 +3430,28 @@ the model endpoint, and back.
 - Sampling is parent-based, so the agent's sampling decision holds for the whole chain;
   without a parent everything is sampled (the traffic is small).
 
+**Settled when implementing (2026-12-05).**
+
+- `search.lex` and `search.vec` are one span per list (one query on one index), so a
+  slow index or a cut-short vector list is visible on its own; they run in parallel
+  under `search`. `search.expand`, `search.fuse` and `search.rerank` are one span each;
+  `search.expand_hits` appears only when the request asks for it.
+- A stage span's `pg_retrieve.stage.status` is `ok`, `partial`, `failed` or `skipped`;
+  the response's `off` and `unavailable` are both `skipped` there, with
+  `pg_retrieve.stage.reason` saying which.
+- Attribute names are `pg_retrieve.*` for the service's own (`pg_retrieve.collections`,
+  `pg_retrieve.indexes`, `pg_retrieve.fingerprints`, `pg_retrieve.search.*`,
+  `pg_retrieve.candidates.in` and `.out`, `pg_retrieve.cache_hits`) and the GenAI names
+  for model calls. With `telemetry.capture_content`, the `search` span adds the query
+  and the lex and vec queries that ran, and model spans add `gen_ai.input.messages` and
+  `gen_ai.output.messages` (chat) as JSON; embedding inputs are never recorded.
+- Model spans (`embeddings <model>`, `chat <model>`, kind client) are made by the
+  `openai` backend for every call, with `gen_ai.provider.name` `openai`, the serving
+  model name, the token usage the endpoint reports and `error.type` on failure. Calls
+  from the embedding queue have no parent span until `embed.job` exists.
+- Outgoing model requests carry `traceparent` (and `tracestate`) of the model span.
+- The `document.*`, `chunks.batch`, `embed.job` and `migrate` spans are not built yet.
+
 ### 15.4 Logs
 
 - One JSON object per line on standard output (`server.log_format: json`), or text for
