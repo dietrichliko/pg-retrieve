@@ -66,7 +66,7 @@ jobs:
           docker buildx build --load -f Containerfile -t pg-retrieve:ci \
             --build-arg VERSION=ci --build-arg REVISION="${GITHUB_SHA}" .
       - name: Smoke test
-        run: scripts/test-image.sh pg-retrieve:ci
+        run: CONTAINER_ENGINE=docker scripts/test-image.sh pg-retrieve:ci
 
   build:
     needs: check

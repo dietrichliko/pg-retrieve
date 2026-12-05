@@ -70,7 +70,7 @@ jobs:
           docker buildx build --load -f Containerfile -t pg-retrieve:release \
             --build-arg VERSION="${{ steps.tags.outputs.version }}" \
             --build-arg REVISION="${GITHUB_SHA}" .
-          scripts/test-image.sh pg-retrieve:release
+          CONTAINER_ENGINE=docker scripts/test-image.sh pg-retrieve:release
       - name: Log in to ghcr.io
         run: echo "${{ github.token }}" | docker login ghcr.io -u "${GITHUB_ACTOR}" --password-stdin
       - name: Push with provenance and SBOM
