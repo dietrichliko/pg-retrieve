@@ -14,6 +14,7 @@ from psycopg_pool import AsyncConnectionPool
 
 from pg_retrieve.api.errors import ApiError, unauthenticated
 from pg_retrieve.auth import store
+from pg_retrieve.auth.lookups import Lookups
 from pg_retrieve.auth.model import Caller
 from pg_retrieve.auth.oidc import (
     InvalidTokenError,
@@ -47,6 +48,7 @@ class Service:
     expander: Expander = field(default_factory=lambda: Expander(0))
     reranker: Reranker = field(default_factory=lambda: Reranker(0))
     verifier: Verifier | None = None  # the oidc provider (1.12)
+    lookups: Lookups | None = None  # the ldap and authentik group sources (1.12)
 
     def search_context(self) -> pipeline.Context:
         return pipeline.Context(
@@ -102,7 +104,7 @@ async def authenticate(
         elif provider == "oidc" and svc.verifier is not None and looks_like_jwt(token):
             found = await _oidc(svc, conn, token)
         if found is not None:
-            return found
+            return await svc.lookups.extend(found) if svc.lookups else found
     return None
 
 

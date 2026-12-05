@@ -1,0 +1,42 @@
+# Test directory for the ldap group source (docs/spec.md 1.12), loaded by scripts/test-ldap.sh.
+dn: dc=test,dc=org
+objectClass: dcObject
+objectClass: organization
+dc: test
+o: test
+
+dn: ou=Users,dc=test,dc=org
+objectClass: organizationalUnit
+ou: Users
+
+dn: ou=Groups,dc=test,dc=org
+objectClass: organizationalUnit
+ou: Groups
+
+dn: uid=alice,ou=Users,dc=test,dc=org
+objectClass: inetOrgPerson
+uid: alice
+cn: Alice Example
+sn: Example
+
+dn: uid=bob,ou=Users,dc=test,dc=org
+objectClass: inetOrgPerson
+uid: bob
+cn: Bob Example
+sn: Example
+
+dn: cn=delphi-members,ou=Groups,dc=test,dc=org
+objectClass: groupOfNames
+cn: delphi-members
+member: uid=alice,ou=Users,dc=test,dc=org
+
+dn: cn=lep-archive,ou=Groups,dc=test,dc=org
+objectClass: groupOfNames
+cn: lep-archive
+member: uid=alice,ou=Users,dc=test,dc=org
+member: uid=bob,ou=Users,dc=test,dc=org
+
+dn: cn=aleph,ou=Groups,dc=test,dc=org
+objectClass: groupOfNames
+cn: aleph
+member: uid=bob,ou=Users,dc=test,dc=org

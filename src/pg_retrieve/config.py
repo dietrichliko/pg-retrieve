@@ -104,6 +104,7 @@ class LdapGroups(Section):
     group_filter: str = "(member={user_dn})"
     group_name_attr: str = "cn"
     timeout_ms: int = Field(5000, ge=1)
+    ca_file: str | None = None  # CA bundle for the server certificate; None: libldap's default
 
 
 class AuthentikGroups(Section):
