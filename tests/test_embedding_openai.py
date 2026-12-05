@@ -138,7 +138,7 @@ def test_build_reads_the_secret_and_shares_endpoints() -> None:
                 "embedding": {
                     "a": SPEC,
                     "b": {**SPEC, "model": "other"},
-                    "loc": {**SPEC, "backend": "local", "endpoint": None},
+                    "loc": {**SPEC, "endpoint": None},
                 },
             }
         }

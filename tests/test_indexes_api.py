@@ -34,16 +34,14 @@ MODELS: dict[str, dict[str, Any]] = {
         "document_prefix": "doc: ",
         "batch_size": 2,
     },
-    "local": {
-        "backend": "local",
-        "model": "local",
+    "worker": {
+        "model": "worker",
         "repository": "test/local",
         "revision": "1",
         "dimension": 3,
         "max_input_tokens": 4096,
     },
     "wide": {
-        "backend": "local",
         "model": "wide",
         "repository": "test/wide",
         "revision": "1",
@@ -51,7 +49,6 @@ MODELS: dict[str, dict[str, Any]] = {
         "max_input_tokens": 4096,
     },
     "short": {
-        "backend": "local",
         "model": "short",
         "repository": "test/short",
         "revision": "1",
@@ -272,7 +269,7 @@ def test_create_validation(client: TestClient, writer: str, root: str) -> None:
 def test_status_default_and_delete(
     client: TestClient, writer: str, root: str, db: psycopg.Connection
 ) -> None:
-    r = new_index(client, root, "loc", embedding="local", fill="none")
+    r = new_index(client, root, "loc", embedding="worker", fill="none")
     assert r.status_code == 201, r.text
     assert r.json()["status"] == "building"
     url = f"{BASE}/indexes/loc"
@@ -303,7 +300,7 @@ def test_status_default_and_delete(
 def test_deleting_the_collection_drops_vector_tables(
     client: TestClient, writer: str, root: str, db: psycopg.Connection
 ) -> None:
-    new_index(client, root, "loc", embedding="local")
+    new_index(client, root, "loc", embedding="worker")
     assert db.execute(
         "SELECT count(*) FROM pg_tables WHERE tablename LIKE 'chunk_vectors_%%'"
         " AND schemaname = current_schema()"
@@ -413,7 +410,7 @@ def batch(client: TestClient, token: str, index: str, **body: Any) -> Any:
 
 
 def test_worker_batches(client: TestClient, writer: str, root: str, db: psycopg.Connection) -> None:
-    idx = new_index(client, root, "loc", embedding="local", fill="none").json()
+    idx = new_index(client, root, "loc", embedding="worker", fill="none").json()
     put(client, writer, "s", SMALL, fill="none")
     version = content_hash(SMALL)
     start = SMALL.index("One")
@@ -489,7 +486,7 @@ def test_worker_batches(client: TestClient, writer: str, root: str, db: psycopg.
 def test_worker_adds_vectors_to_server_chunks(
     client: TestClient, writer: str, root: str, db: psycopg.Connection
 ) -> None:
-    idx = new_index(client, root, "loc", embedding="local").json()
+    idx = new_index(client, root, "loc", embedding="worker").json()
     assert put(client, writer, "s", SMALL)["indexes"]["loc"] == "lexical"
     stored = chunks(db, "loc", "s")
     cur = db.execute(
