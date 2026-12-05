@@ -136,8 +136,9 @@ The core comes first: v1 needs it implemented before anything else can be tested
   experiments share one service. Bulk re-embedding is an admin operation. Spec:
   `docs/spec.md` section 1.
 - **Deployment.** A container image with config from env and secrets, and no local
-  state. The reference target is OpenShift (CERN PaaS). Bulk embedding runs elsewhere (a T4
-  on ml.cern.ch) and posts chunks with vectors through the API; only the service holds
+  state: `python:3.14-slim`, published to ghcr.io on release tags (`docs/spec.md` 16).
+  The reference target is OpenShift (CERN PaaS). Bulk embedding runs elsewhere (a T4 on
+  ml.cern.ch) and posts chunks with vectors through the API; only the service holds
   database credentials. Assume embeddings can be recreated.
 - **Licensing.** The corpus includes preprints. Content may only be sent to the
   configured model endpoint, and at CERN that endpoint must be the on-premises gateway
@@ -273,8 +274,8 @@ The core comes first: v1 needs it implemented before anything else can be tested
   equations in the chunker), 6 (lexical backends, including BM25 in SQL), 7 (metadata,
   profiles and aliases; appendix A is the scientific profile) and 8 (extensions and
   hook points), 9 (documents and chunks), 10 (ingest), 11 (HTTP API), 12
-  (chunker), 13 (search pipeline), 14 (configuration) and 15 (observability) are written; 9.4 covers the
-  schema and migrations.
+  (chunker), 13 (search pipeline), 14 (configuration), 15 (observability) and 16
+  (container image) are written; 9.4 covers the schema and migrations.
 - `docs/spec-knowledge.md` — draft spec of the wiki layer (agent writes, elements, typed
   links, embeds, per-reader link status, DELPHI mapping). Moved out of scope on
   2026-11-27: it belongs to the pg-retrieve-wiki repository and is kept here only until carried

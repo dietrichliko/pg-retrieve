@@ -463,7 +463,7 @@ nothing (fail closed), as in 1.4. `/ready` lists each source's last failure.
 | `group_name_attr` | `cn` | the attribute that becomes the group name, after `prefix` |
 | `nested` | false | include groups reached through other groups |
 | `timeout_ms` | 5000 | per lookup |
-| `ca_file` | null | CA bundle for the server certificate; null: libldap's default trust store |
+| `ca_file` | null | CA bundle for the server certificate; null: `SSL_CERT_FILE`, else libldap's default (16.4) |
 
 - `{username}` and `{user_dn}` are escaped for LDAP filters (RFC 4515) before they are
   substituted.
@@ -3791,6 +3791,116 @@ agent's tool-call span.
   2026-11-29).
 - The backend is configuration. For CERN, metrics and logs go to MONIT; traces need a
   separate receiver, not chosen yet.
+
+## 16. Container image
+
+### 16.1 Purpose and principles
+
+- One image for every deployment, published by this repository. It holds the core and
+  the `ldap` extra, nothing specific to a site: no CA certificates beyond the system
+  bundle, no configuration, no models. Deployment packages layer on it (8.6).
+- Everything comes from the environment, as 14.2 says: the YAML file through
+  `PG_RETRIEVE_CONFIG` (a mounted ConfigMap), secrets as variables or `_FILE` mounts,
+  the database through the libpq variables. The image keeps no state and writes
+  nothing at run time.
+- One process per container. The service scales by replicas, each running its own
+  embedding-queue workers (10.3); there are no Uvicorn worker processes.
+- The reference platform is OpenShift (CERN PaaS), which runs a container under a
+  random UID in group 0; any Kubernetes or a plain `podman run` must work as well.
+
+### 16.2 Build (decided 2026-12-05)
+
+- `Containerfile` at the repository root, two stages, both on `python:3.14-slim`
+  (Debian). Python 3.14 is the newest version with a year of bugfix releases and
+  wheels for every compiled dependency (bonsai, psycopg-binary, cryptography,
+  pydantic-core); CI tests 3.12 to 3.15, and the image runs a version CI tests.
+  `requires-python` stays `>=3.12` for the library.
+- The build stage copies the `uv` binary from its official image and runs
+  `uv sync --locked --no-dev --no-editable --extra ldap` into `/app/.venv`, with
+  bytecode compiled. Dependencies are installed from `uv.lock` in a layer of their
+  own, before the source is copied, so a code change does not reinstall them.
+- The runtime stage copies only `/app/.venv`: no uv, no compiler, no source tree, no
+  tests. It adds the `ca-certificates` package and nothing else.
+- The image is built for `linux/amd64` only: bonsai publishes Linux wheels for x86_64
+  only, and the reference platforms are x86_64.
+
+### 16.3 Runtime
+
+- User `pg-retrieve`, UID 10001, primary group 0. Everything under `/app` is owned by
+  root, group-readable and not writable, so the image runs the same under its own UID,
+  under OpenShift's random UID, and with a read-only root filesystem.
+- `ENTRYPOINT ["pg-retrieve"]`, `CMD ["serve"]`. The same image runs `pg-retrieve
+  migrate` (a Job or an init container), the auth CLI and `pg-retrieve ingest`.
+- Port 8080 (`server.port`), declared with `EXPOSE`. Environment: `PYTHONUNBUFFERED=1`,
+  `PYTHONDONTWRITEBYTECODE=1`, and `SSL_CERT_FILE` (below). Logs are JSON lines on
+  standard output (15.4).
+- Python is PID 1. Uvicorn stops on `SIGTERM` after the requests in flight; the
+  service starts no subprocesses, so no init process is needed.
+- No `HEALTHCHECK` in the image: the platform probes `/health` (liveness) and `/ready`
+  (readiness), as 14.7 describes.
+- Migrations: `database.migrate: auto` suits a single replica and development. With
+  several replicas, set `check` and run `pg-retrieve migrate` as a Job before the
+  rollout (9.4).
+
+### 16.4 Trusted certificates
+
+Every outgoing TLS connection trusts one bundle, the system bundle of the image at
+`/etc/ssl/certs/ca-certificates.crt`:
+
+- The image sets `SSL_CERT_FILE` to it, so httpx (OIDC discovery and keys, the model
+  endpoint, Authentik) uses it instead of certifi's bundle.
+- The `ldap` source uses `ca_file` when set, else `SSL_CERT_FILE`, else libldap's
+  default (1.12). bonsai's bundled libldap looks for the system bundle where the
+  manylinux build put it, which on Debian is not where the bundle is, so the fallback
+  matters.
+- The database connection is libpq's: it verifies the server only with
+  `PGSSLMODE=verify-ca` or `verify-full`, against `PGSSLROOTCERT`. The image does not
+  set `PGSSLROOTCERT`, because a root file present makes libpq verify even under
+  `require`; a deployment that wants verification sets both, usually to the same
+  bundle.
+- A deployment whose servers use a private CA (CERN's) adds it to the bundle in its
+  own layer (`COPY` the certificate to `/usr/local/share/ca-certificates/` and run
+  `update-ca-certificates`), or mounts a bundle and points `SSL_CERT_FILE` at it.
+
+### 16.5 Publishing (decided 2026-12-05)
+
+- Registry: `ghcr.io/<owner>/pg-retrieve`, the GitHub owner of the repository, pushed
+  by the release workflow with the workflow's own token.
+- On a tag `v<version>`, the release workflow builds, runs the smoke test (16.6) and
+  pushes `<version>`, `<major>.<minor>` and `latest`, with build provenance and an SBOM
+  attached. Only release tags publish; there are no images of unreleased commits.
+- OCI labels: `org.opencontainers.image.source`, `.version`, `.revision`, `.licenses`
+  and `.title`.
+- On every push and pull request, CI builds the image and runs the smoke test without
+  pushing.
+
+### 16.6 Smoke test
+
+A script, `scripts/test-image.sh`, run by CI on the built image against the CI database:
+
+- `pg-retrieve --help` runs, and the process is not root.
+- The service starts under an arbitrary UID in group 0 with a read-only root
+  filesystem and `database.migrate: auto`; `/health` and then `/ready` answer 200
+  within a minute; `/ui/me` is served.
+- `SSL_CERT_FILE` names a file that exists.
+
+### 16.7 Layering for deployment packages
+
+A deployment package builds `FROM ghcr.io/<owner>/pg-retrieve:<version>` and adds what
+is its own: its Python package (installed into `/app/.venv` with uv copied in from its
+image for that step), a CA certificate, example configuration. It never changes the
+entrypoint's meaning. Configuration and secrets still come from the platform, not the
+image.
+
+### 16.8 Open points
+
+1. **Base image updates.** The tag `python:3.14-slim` moves with Debian and Python
+   patch releases; each release build takes the current one. Pinning by digest with
+   automated update PRs (Dependabot or Renovate) would make builds repeatable; not
+   decided.
+2. **Image signing.** Provenance and an SBOM are attached; signing with cosign is not
+   decided.
+3. **arm64.** Only when bonsai publishes arm64 wheels or a deployment needs it.
 
 ## Appendix A. Scientific profile and the DELPHI mapping
 
