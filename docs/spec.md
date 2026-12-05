@@ -83,7 +83,7 @@ form: a pg-retrieve token starts with `pgr_`, a JWT has three dot-separated part
   The principal is created on first sight with `subject` = `<issuer name>:<sub>`, so the
   same person signing in through two issuers is two principals; there is no account
   linking. Claims used for name, email and the user name for group lookups are
-  configurable per issuer.
+  configurable per issuer. How tokens are validated and what a sign-in records: 1.12.
 - **`header`** (optional, for deployments behind a trusted proxy that authenticates,
   such as an OpenShift OAuth proxy). Trusts a configured header for the subject. Off by
   default and refused unless the proxy's network is the only route.
@@ -265,7 +265,8 @@ collection, object id, outcome. Reads are not audited. Retention is configurable
 ### 1.9 Data model (auth part)
 
 ```
-principals(id, subject UNIQUE, issuer NULL, display_name, email, created_at, disabled)
+principals(id, subject UNIQUE, issuer NULL, username NULL, display_name, email,
+           created_at, signed_in_at NULL, disabled)                     -- 1.12
 principal_groups(principal_id, group_name, source, confirmed_at,
                  PRIMARY KEY (principal_id, group_name, source))  -- 1.4
 tokens(id, principal_id, hash UNIQUE, label, created_at, expires_at, last_used_at,
@@ -296,20 +297,24 @@ auth:
   issuers:
     cern:                           # CERN SSO, a Keycloak realm
       discovery: https://auth.cern.ch/auth/realms/cern/.well-known/openid-configuration
-      audience: pg-retrieve
+      audiences: [pg-retrieve]
       name_claim: name
       email_claim: email
       username_claim: cern_upn
+      ui_client_id: pg-retrieve-ui   # a public client for the /ui/me page (1.12)
       groups:
         - source: ldap
           url: ldaps://xldap.cern.ch
+          user_base_dn: OU=Users,OU=Organic Units,DC=cern,DC=ch
+          user_filter: "(cn={username})"
           base_dn: OU=e-groups,OU=Workgroups,DC=cern,DC=ch
           prefix: "egroup:"
-          nested: true
+          nested: true              # Active Directory's in-chain rule (1.12)
     mbi:                            # the institute's Authentik
       discovery: https://auth.example.org/application/o/pg-retrieve/.well-known/openid-configuration
-      audience: pg-retrieve
+      audiences: [pg-retrieve]
       username_claim: preferred_username
+      ui_client_id: pg-retrieve-ui
       groups:
         - source: claim
           path: groups
@@ -346,6 +351,166 @@ Decided here, change if wrong:
 - No anonymous access (decided 2026-11-16): social login through CERN SSO covers
   outside readers.
 - Bulk loads go through the API with precomputed vectors (decided 2026-11-16), see 1.6.
+- OIDC with PyJWT, LDAP with ldap3 as an optional extra, and the `/ui/me` page signing
+  in with PKCE in the browser (decided 2026-12-05), see 1.12.
+
+### 1.12 OIDC and group sources: implementation (decided 2026-12-05)
+
+This section settles how 1.3 and 1.4 are built. The `header` provider is not part of
+this step.
+
+**Libraries.**
+
+- JWTs are checked with PyJWT (`PyJWT[crypto]`, a core dependency). Discovery
+  documents and JWKS are fetched with httpx, which the service already uses.
+- The `ldap` source uses ldap3, a pure-Python client, in the optional extra `ldap`
+  (`pip install pg-retrieve[ldap]`). A configuration with an `ldap` source on an install
+  without the extra fails at start with a message naming the extra. ldap3 is
+  synchronous; lookups run in a thread.
+- The `authentik` source uses httpx.
+
+**Issuer configuration** (`auth.issuers.<name>`):
+
+| Key | Default | Meaning |
+|---|---|---|
+| `discovery` | required | URL of the OpenID discovery document |
+| `audiences` | required | accepted `aud` values; a single string is accepted as a list of one |
+| `algorithms` | `[RS256, ES256]` | accepted signature algorithms; `none` and the `HS*` family are refused whatever is configured |
+| `leeway` | 60 | seconds of clock skew allowed on `exp`, `nbf` and `iat` |
+| `timeout_ms` | 5000 | for discovery and JWKS requests |
+| `name_claim`, `email_claim`, `username_claim` | `name`, `email`, `preferred_username` | 1.3 |
+| `ui_client_id` | null | public client of the `/ui/me` page; null: the page does not offer this issuer |
+| `ui_scopes` | `openid profile email` | scopes the page asks for |
+| `groups` | `[]` | group sources of this issuer's principals (1.4) |
+
+**Discovery and keys.**
+
+- At start, the service fetches each issuer's discovery document and keeps its
+  `issuer`, `jwks_uri`, `authorization_endpoint`, `token_endpoint` and
+  `end_session_endpoint`, then the JWKS. A failure is a warning: the issuer is
+  `unavailable` and is retried on demand, at most once a minute.
+- Keys are cached per issuer. A token whose `kid` is not in the cache triggers one
+  refetch of the JWKS, at most once a minute per issuer, so a key rotation is picked up
+  and junk tokens cannot make the service hammer the identity provider.
+- The service never fetches anything named by a token: the issuer is chosen from
+  configuration, never from the token's URLs.
+
+**Validating a bearer JWT.**
+
+1. A bearer value with three dot-separated parts is a JWT; one starting with `pgr_` is a
+   pg-retrieve token (1.7). Anything else is 401.
+2. The `iss` claim, read without verification, selects the issuer whose discovery
+   `issuer` equals it exactly. No match: 401.
+3. The header's `kid` selects the key (refetching as above). The signature is verified
+   with an algorithm from `algorithms` that fits the key type.
+4. `iss`, `exp` and `sub` are required. `aud` (a string or a list) must contain one of
+   `audiences`. `exp`, `nbf` and `iat` are checked with `leeway`.
+5. Failure is 401 with `WWW-Authenticate: Bearer error="invalid_token"`; the reason is
+   logged, not returned. A token from an issuer that is `unavailable` is 503 with
+   `Retry-After: 60`, since the token may be valid and a client should not discard it.
+
+A verified token is remembered in process, keyed by its SHA-256, until its `exp`
+(`auth.oidc_cache_size` entries, default 10,000, least recently used dropped), so the
+signature is checked once per token and replica. The principal row is still read on
+every request, so disabling a principal in pg-retrieve takes effect at once. Revocation
+at the identity provider is not seen before the token's `exp`, as for any JWT access
+token.
+
+**Sign-in.** The first time a replica verifies a given token counts as a sign-in. In one
+transaction it:
+
+- creates or updates the principal with `subject` `<issuer>:<sub>`, `issuer` the
+  issuer's name, `username` from `username_claim`, and `display_name` and `email` from
+  their claims (a claim absent from the token keeps the stored value);
+- sets `principals.signed_in_at` to now;
+- replaces the principal's rows of each `claim` source in `principal_groups` with the
+  groups in the token, `confirmed_at` now.
+
+Several replicas seeing one token make several identical sign-ins, which is harmless. A
+disabled principal stays disabled; its requests are 401.
+
+**Groups of a request.** Every principal gets the groups of `auth.groups` (default
+`static`), so an administrator can put an OIDC principal into a static group with the
+CLI; this widens 14.4, where `auth.groups` applied only to principals without an
+issuer. A principal with an issuer also gets that issuer's sources:
+
+- `claim` sources: for a JWT request, the groups in the token itself; for a request with
+  a pg-retrieve token, the stored rows while `signed_in_at` is younger than
+  `auth.claim_max_age` (1.4).
+- Lookup sources (`ldap`, `authentik`): looked up by `username` (from the token, or the
+  stored one for a pg-retrieve token). A principal without a user name gets no lookup
+  groups, and that is logged once.
+- An issuer removed from configuration contributes nothing; its principals keep only
+  the `auth.groups` groups.
+
+Lookup results are cached in process per source and user name for
+`auth.group_cache_ttl`, and each fresh result is written to `principal_groups` with
+`confirmed_at` now. When a lookup fails, the stored rows of that source are used while
+`confirmed_at` is younger than `auth.lookup_stale_max`; after that the source gives
+nothing (fail closed), as in 1.4. `/ready` lists each source's last failure.
+
+**The `ldap` source.**
+
+| Key | Default | Meaning |
+|---|---|---|
+| `url` | required | `ldaps://` or `ldap://` with StartTLS; certificates are verified |
+| `bind_dn`, `bind_password_secret` | null | anonymous bind when unset |
+| `user_base_dn` | `base_dn` | where users are found |
+| `user_filter` | `(uid={username})` | finds the user's entry |
+| `base_dn` | required | where groups are found |
+| `group_filter` | `(member={user_dn})` | finds the user's groups |
+| `group_name_attr` | `cn` | the attribute that becomes the group name, after `prefix` |
+| `nested` | false | include groups reached through other groups |
+| `timeout_ms` | 5000 | per lookup |
+
+- `{username}` and `{user_dn}` are escaped for LDAP filters (RFC 4515) before they are
+  substituted.
+- A lookup finds the user's entry, then the groups. No entry, or more than one, gives no
+  groups.
+- `nested: true` replaces `member=` in the group filter by Active Directory's in-chain
+  rule (`member:1.2.840.113556.1.4.1941:=`). Other directories leave it false and
+  write their own `group_filter`.
+
+**The `authentik` source.** `GET {url}/api/v3/core/users/?username=<username>` with
+`Authorization: Bearer <token_secret>`; the groups are the `name` of each entry of the
+user's `groups_obj`. Exactly one user must match, otherwise no groups. To be checked
+against the Authentik version deployed.
+
+**The `/ui/me` page.**
+
+- One static HTML page with its script, served by the service, no framework and no
+  external scripts. A Content-Security-Policy allows scripts from the service only and
+  connections to the service and the configured issuers' endpoints.
+- `GET /ui/config`, without authentication like `/health`, returns for each issuer with
+  a `ui_client_id` its name, `authorization_endpoint`, `token_endpoint`,
+  `end_session_endpoint`, client id and scopes. It reveals nothing beyond what the
+  discovery documents publish.
+- Sign-in is the authorization-code flow with PKCE (`S256`), `state` and `nonce`, as a
+  public client without a secret. The redirect URI is the page itself and must be
+  registered with the identity provider, which must allow the page's origin for the
+  token request (CORS).
+- The access token is kept in the tab's `sessionStorage` and sent as the bearer. No
+  refresh token is asked for; when the token expires, the user signs in again. Sign-out
+  clears the storage and, when the issuer has one, goes to `end_session_endpoint`.
+- The access token must carry an audience the service accepts: an audience mapper on
+  the UI client (Keycloak) or the UI client id listed in `audiences`.
+- Without OIDC, or for a service account, the page also accepts a pasted pg-retrieve
+  token, so a standalone deployment can use it.
+- From there the page shows `/me` and lets the user create and revoke tokens (1.7).
+
+**Tokens passed on by other services.** pg-retrieve-agent sends the user's access token
+on to the core. The core accepts it when its `aud` is in `audiences`; it does no token
+exchange itself.
+
+**Tests.** A test issuer with a generated RSA key, its discovery document and JWKS
+served through an httpx mock transport; ldap3's mock strategy for the `ldap` source;
+an httpx mock for Authentik. No network.
+
+**To verify at CERN** (`docs/cern-infrastructure.md`): the `sub` and user-name claims of
+CERN SSO tokens; the `aud` of an access token for an application registered in the
+application portal, and whether a token passed on by pg-retrieve-agent needs token
+exchange; access-token lifetime; CORS on the token endpoint for a public client; and,
+on xldap, anonymous bind, the user filter and the in-chain rule.
 
 ## 2. Lexical normaliser
 
@@ -3255,9 +3420,12 @@ database:
 
 auth:                                 # sections 1.3, 1.4, 1.10
   providers: [token]                  # token, oidc, header; tried in order
-  issuers: {}                         # name: {discovery, audience, name_claim, email_claim,
-                                      #        username_claim, groups: [...]} (1.10)
-  groups: [static]                    # sources for principals without an issuer (1.4)
+  issuers: {}                         # name: {discovery, audiences, algorithms, leeway,
+                                      #        timeout_ms, name_claim, email_claim,
+                                      #        username_claim, ui_client_id, ui_scopes,
+                                      #        groups: [...]} (1.10, 1.12)
+  groups: [static]                    # sources for every principal (1.4, 1.12)
+  oidc_cache_size: 10000              # verified JWTs remembered until exp (1.12)
   static_file: null                   # YAML group mapping for the static source
   header_name: X-Forwarded-User       # the subject header of the header provider (1.3)
   admins: []                          # principal subjects and groups (1.2, 1.7)
