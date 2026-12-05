@@ -82,6 +82,49 @@ Reported: hybrid barely beats dense (MRR 0.84 against 0.81, BM25 alone 0.35); th
 agentic step raises key-point coverage of answers from 55% to 79% (40 questions); the
 best retriever did not give the best answers.
 
+Their published retrieval results (`data/eval/eval_results_agentic_retrieval_FULL.json`
+in the dataset, read 2026-12-02) qualify the paper's reading:
+
+- Hybrid against dense is not significant: paired randomisation test on gNDCG@5,
+  p = 0.056; bootstrap 95% intervals overlap almost fully (P@1 0.62–0.87 against
+  0.56–0.82), with 45 answerable questions.
+- Expansion without protection is significantly worse than hybrid: gNDCG@5 0.378
+  (`Agentic_Only`, p = 0.0006) and 0.428 (`Policy_Agentic_v2`, p = 0.017) against 0.510.
+- The protected version equals hybrid exactly on every chunk-level metric (p = 1.0), by
+  construction: it keeps the hybrid top 5, and the metrics look at the top 5. Any answer
+  gain from expansion comes from ranks 6 to 10, which the retrieval metrics do not see.
+- Their own leakage diagnostic: on average 68% of a question's tokens occur in its
+  best-matching gold chunk, which favours lexical matching.
+- All 58 benchmark questions carry a hand-set `query_type`, and the code routes
+  expansion by it, so the routing is given, not predicted.
+- The index was built on CERN EOS (paths in `build_report.json`), and the retrieval
+  benchmark needs no model endpoint.
+
+We reran the retrieval benchmark on 2026-12-02 with their code at commit e2cce2e, their
+published chunks and FAISS index, and the same arguments (`evaluate_agentic.py`, dense
+0.9, lexical 0.1, `--sweep_weights`). The BM25 index was rebuilt from `chunks.json` as
+`build_rag.py` builds it, instead of loading the downloaded pickle. The run took 3 min 20 s
+on one core (HTCondor, about 750 MB of memory). It was single-threaded because a first
+attempt on a loaded lxplus node stalled in the dense step, likely in the FAISS and
+PyTorch thread pools.
+
+The rerun reproduces the published file. Every metric, ranking, chunk id, bootstrap
+interval, p-value and sweep result is identical. Only the dense similarity scores in the
+debug examples differ, by at most 2.4e-7 (float32 rounding). Selected chunk-level
+means, 45 answerable questions:
+
+| Retriever | P@1 | Hit@5 | MRR | gNDCG@5 |
+|---|---|---|---|---|
+| BM25 | 0.222 | 0.467 | 0.351 | 0.122 |
+| Dense | 0.689 | 0.956 | 0.806 | 0.484 |
+| Hybrid (0.9 / 0.1) | 0.756 | 0.956 | 0.843 | 0.510 |
+| `Agentic_Only` | 0.644 | 0.889 | 0.758 | 0.378 |
+| `Policy_Agentic_v2` | 0.711 | 0.911 | 0.803 | 0.428 |
+| `Agentic_v3_HybridProtected` | 0.756 | 0.956 | 0.843 | 0.510 |
+
+The findings above therefore hold for the published artefacts. The reproduction does not
+test the benchmark itself: the hand-set routing and the token overlap remain.
+
 The code differs from the paper: the paper describes LLM prompts for decomposition, the
 code uses keyword rules with hand-written subqueries per topic, and takes the query type
 from the benchmark annotation when present. The agentic gains may not transfer.
