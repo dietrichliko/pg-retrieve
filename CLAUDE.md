@@ -99,20 +99,21 @@ The core comes first: v1 needs it implemented before anything else can be tested
     with BM25 computed in SQL from stored term statistics, switchable per request.
   The backend is chosen by config, with auto-detection from `pg_available_extensions`
   as a convenience. Spec: `docs/spec.md` section 6.
-- **Model backends.** Every model stage (embedding, query expansion, rerank) sits behind
-  an interface with two backends, chosen by config:
-  - `openai`: any OpenAI-compatible endpoint (`/v1/models`, `/embeddings`,
-    `/chat/completions`). At CERN this is the AI gateway, or a model served on
-    ml.cern.ch through KServe.
-  - `local`: in-process GGUF models as in qmd, for GPU hosts at ingest or evaluation time.
-    Never required on the search service.
-  Base URL, key, model names and embedding dimension all come from config, never from
-  code. Prefer small models for expansion and reranking; the gateway is heavily used.
-- **Embedding compatibility.** Vectors from both backends must be interchangeable, and
-  the gateway's serving options are undocumented. Store a model fingerprint (repository,
-  revision, dimension, normalisation, prompt prefixes) with every index, and provide a
-  compatibility check that embeds sample texts through both backends and compares them.
-  A fingerprint mismatch means a new index, never mixing.
+- **Model backends.** Every model stage (embedding, query expansion, rerank) talks to
+  OpenAI-compatible endpoints (`/v1/models`, `/embeddings`, `/chat/completions`, plus a
+  declared rerank route), chosen by config. At CERN these are the AI gateway, or a model
+  served on ml.cern.ch through KServe. Models we run ourselves (a GPU worker at ingest
+  time, the cross-encoder, the qmd expansion model) are served by vLLM and configured as
+  one more endpoint; `llama-server` is the CPU-only option. There is no in-process model
+  backend (decided 2026-12-05, `docs/spec.md` 14.3). Base URL, key, model names and
+  embedding dimension all come from config, never from code. Prefer small models for
+  expansion and reranking; the gateway is heavily used.
+- **Embedding compatibility.** Vectors of one model from the gateway and from a
+  self-hosted server must be interchangeable, and the gateway's serving options are
+  undocumented. Store a model fingerprint (repository, revision, dimension,
+  normalisation, prompt prefixes) with every index, and provide a compatibility check
+  that embeds sample texts through both servers and compares them. A fingerprint
+  mismatch means a new index, never mixing.
 - **Indexes.** A collection has one or more named indexes, each bundling a chunker,
   an embedding model and a normaliser over the same documents, one of them the default.
   Search takes an optional index name, so the evaluation can compare chunking, embedding
@@ -123,8 +124,8 @@ The core comes first: v1 needs it implemented before anything else can be tested
   model family, not hard-coded.
 - **No dedicated reranker on the endpoint.** Reranking is an optional, switchable stage
   with backends: `llm` (yes/no scoring with `top_logprobs` when the endpoint returns
-  them, otherwise a parsed numeric score) and `cross-encoder` (local Qwen3-Reranker).
-  Everything must work with it turned off.
+  them, otherwise a parsed numeric score) and `cross-encoder` (Qwen3-Reranker on a
+  self-hosted vLLM). Everything must work with it turned off.
 - **Access control.** Documents live in named collections, and every right is per
   collection: `read`, `write` or `admin`, granted to principals or groups, with service
   administrators from config. A collection a principal cannot read is invisible, not
@@ -169,7 +170,7 @@ The core comes first: v1 needs it implemented before anything else can be tested
 6. **Query handling.**
    - Human queries: expansion into a lexical and a vector query before search, by one of
      two backends: `prompt` (a small chat model with instructions) or `qmd` (the
-     `tobil/qmd-query-expansion-1.7B` model, local or served, emitting typed lines).
+     `tobil/qmd-query-expansion-1.7B` model, served by vLLM, emitting typed lines).
      HyDE is a third optional output, off by default until evaluated.
    - Agent queries: the agent supplies separate `lex` and `vec` queries itself, so the
      API must accept them separately and skip expansion.
@@ -195,10 +196,10 @@ The core comes first: v1 needs it implemented before anything else can be tested
   pg-retrieve-wiki adds the write tools, element and link tools and embed rendering. The core
   provides single-document write and delete with a version check in the library and HTTP
   API (`docs/spec.md` section 8.5), not over MCP.
-- **Ingest CLI.** An API client: chunks with the shared chunker, embeds locally when a
-  GPU is present, and posts batches with vectors; otherwise posts text and the server
-  embeds. Idempotent and keyed on content hash. Needs `write` on the target
-  collection; re-embedding needs `admin`.
+- **Ingest CLI.** An API client: chunks with the shared chunker, embeds through a vLLM
+  next to it when a GPU is present, and posts batches with vectors; otherwise posts text
+  and the server embeds. Idempotent and keyed on content hash. Needs `write` on the
+  target collection; re-embedding needs `admin`.
 
 ## Stack (confirmed 2026-11-28)
 
@@ -210,8 +211,8 @@ The core comes first: v1 needs it implemented before anything else can be tested
   conventions; ids and numbers only unless content capture is switched on (spec 15).
 - Configuration with Pydantic models and PyYAML (`docs/spec.md` section 14; pydantic-settings
   was tried and dropped, 14.9).
-- The `local` model backend as an optional extra (candidate: `llama-cpp-python`, as
-  qmd uses llama.cpp). Not installed in the service image. Confirm before adding.
+- Self-hosted models run in vLLM (or `llama-server` on CPU) as separate servers, never
+  in the service process; no model runtime is a Python dependency.
 - SQL migrations as plain numbered `.sql` files, runnable without superuser rights.
 - Tests with pytest against a local PostgreSQL 17 + pgvector container. Mock model
   calls in unit tests.
@@ -303,7 +304,7 @@ Verified facts go to `docs/cern-infrastructure.md`; decisions go to `docs/spec.m
   dimension measured, see `docs/cern-infrastructure.md`) and Qwen3-Embedding run by us on
   a T4 at ml.cern.ch.
   `e5-large-v2` is out (English only, 512 tokens). Measure dimensions with the
-  `probe-model-endpoint` skill, then compare gateway and local vectors with the
+  `probe-model-endpoint` skill, then compare gateway and self-hosted vectors with the
   compatibility check.
 - **Batch embedding.** CERN plans to enable the gateway's LiteLLM batch API; it is not
   usable yet (`docs/cern-infrastructure.md`). When CERN announces it, check whether it accepts `/v1/embeddings` lines for the on-premises embedding

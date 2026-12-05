@@ -164,14 +164,19 @@ version before anything lands. The cost is small: the slow part of a bulk load i
 embedding, not insertion.
 
 - **Embedding worker.** The ingest CLI on a GPU host (a T4 on ml.cern.ch) reads the
-  Markdown, chunks it with the shared chunker library, embeds with the `local` backend,
-  and posts batches of chunks with their vectors to
+  Markdown, chunks it with the shared chunker library, embeds through a self-hosted
+  OpenAI-compatible server (vLLM, 14.3) next to it, and posts batches of chunks with their vectors to
   `POST /collections/{name}/indexes/{index}/chunks`. Each batch states the document id,
   the document `version` (the SHA-256 of its text, 9.2), the chunker version and the
   embedding fingerprint (14.3). The server rejects a batch
   whose fingerprint or chunker version differs from the index's, inserts with COPY, and
   updates the lexical index in the same transaction. A batch of 256 chunks with 1024-dimensional vectors is about 1 MB;
   the full DELPHI corpus is about 600 requests.
+  The worker's model entry has the same fingerprint as the service's entry for the
+  gateway model, but its vectors come from another server, so the compatibility check
+  (14.3) must pass before a worker fills an index that the service queries through
+  another endpoint: the query vectors and the document vectors are made by different
+  servers.
 - **Without a GPU.** The same endpoint accepts chunks without vectors when the server
   can call the index's model (10.4). The server then embeds them with its configured
   `openai` backend, in batches, rate-limited, through the embedding queue (10.3), and
@@ -2797,7 +2802,8 @@ The plan is the list of queries each leg runs. Every query carries a weight for 
   `search.expand.hyde` is on (default off, CLAUDE.md), each with weight 1.
 - **Expansion backends.** `prompt` (a small chat model with instructions; the prompt text
   is configuration with a version, chosen per collection by the profile, 7.5) or `qmd`
-  (the query-expansion model, local or served).
+  (the query-expansion model, served by the configured endpoint or a self-hosted
+  vLLM, 14.3).
   Both return typed lines, `lex: ...`, `vec: ...`, `hyde: ...`, parsed the same way;
   unknown lines are ignored. Results are cached by backend, model, prompt version and
   query. A timeout (`search.expand.timeout_ms`, default 3000) or a parse failure falls
@@ -2840,7 +2846,7 @@ The plan is the list of queries each leg runs. Every query carries a weight for 
   failure. The cache holds the model's raw answer, so changing a limit needs no new call.
 - Expansion runs when it is on (request `expand`, default `search.expand.enabled`), the
   request has a `query` and no `lex` or `vec`, and the backend and its chat model exist
-  (an `openai` model; `local` chat models are never built on the service). Otherwise it
+  (a model entry of 14.3). Otherwise it
   is `off` or `unavailable` as in 13.9. Its status is `ok` or `failed`; the response
   also carries `expansion_prompt` (`name`, `version`) when a prompt was used.
 - Expanded queries obey the limits above: a query over 1,000 characters (a `hyde` over
@@ -2973,8 +2979,13 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
   10. The prompt is configuration with a version. Reasoning must be off for this call;
   for models where it is on by default, the model entry's `extra_body` turns it off
   (14).
-- **`cross-encoder` backend.** A local Qwen3-Reranker, scored with its yes/no logits in
-  the same way. Never required on the search service.
+- **`cross-encoder` backend.** A cross-encoder such as Qwen3-Reranker, served by a
+  self-hosted vLLM (14.3) and called on its rerank route: `POST {base_url}/rerank` with
+  `{model, query, documents}`, one call for all candidates, the score being each
+  result's `relevance_score`. The route is the Jina and Cohere shape that vLLM (and
+  llama.cpp's server) offer, not part of the OpenAI API, so the endpoint must declare it
+  (`routes: [rerank]`, 14.3). Optional: everything works without it (decided
+  2026-12-05).
 - **Calls** run in parallel up to `search.rerank.concurrency` (default 4). Scores are
   cached by backend, model, prompt version, query and chunk id.
 - **Failure.** If any candidate is not scored within `search.rerank.timeout_ms` (default
@@ -2994,8 +3005,8 @@ Optional, with the backend from configuration (CLAUDE.md "No dedicated reranker"
   `top_logprobs` leaves that candidate unscored, so the rerank is `partial` or `failed`
   and keeps the fused order. The 0 to 10 fallback is an open point (13.11 item 6); the
   reference endpoint returns logprobs for every candidate model
-  (`docs/cern-infrastructure.md`). `cross-encoder` and a `local` chat model report
-  rerank `unavailable` on the service.
+  (`docs/cern-infrastructure.md`). `cross-encoder` is not built yet and reports
+  rerank `unavailable`.
 - The prompt text is the system message; the user message is `Query: <query>`, a blank
   line, `Passage:` and the candidate's context line and text. The call asks for
   `max_tokens: 1`, `temperature: 0`, `logprobs: true` and `top_logprobs: 5`, with the
@@ -3132,7 +3143,7 @@ models:
       max_concurrency: 8          # requests in flight to this endpoint
   embedding:
     gemma:
-      backend: openai             # or local
+      backend: openai
       endpoint: gateway
       model: embeddinggemma-300m  # the name the endpoint knows
       repository: google/embeddinggemma-300m
@@ -3152,15 +3163,17 @@ models:
       temperature: 0
       extra_body:                 # merged into every request body, endpoint-specific
         chat_template_kwargs: {enable_thinking: false}
-  local:
-    model_dir: /models            # GGUF files for the local backend, workers only
+  # A self-hosted server is one more endpoint, here a vLLM next to a GPU worker:
+  #   endpoints:
+  #     worker: {base_url: http://localhost:8000/v1, api_key_secret: null}
+  #     rerank: {base_url: <vLLM base URL>, routes: [rerank]}
 ```
 
 - **Fingerprint.** An embedding model's fingerprint is the first 16 hex digits of the
   SHA-256 of the canonical JSON of `repository`, `revision`, `dimension`, `normalise`,
   `query_prefix` and `document_prefix`. The backend, endpoint and serving name are not
-  part of it: vectors from the `openai` and `local` backends of the same model are meant
-  to be interchangeable, which the compatibility check verifies (CLAUDE.md "Embedding
+  part of it: vectors of the same model from the gateway and from a self-hosted
+  server are meant to be interchangeable, which the compatibility check verifies (CLAUDE.md "Embedding
   compatibility"). An index stores the fingerprint and the full model entry (3.2); a
   configuration whose entry for that name has a different fingerprint leaves the index
   unusable for the vector leg until it is changed back or a new index is built.
@@ -3181,6 +3194,36 @@ models:
 - **Endpoint check.** At start-up `GET {base_url}/models` must list every configured model of
   that endpoint; a missing model is reported the same way. An unreachable endpoint is a
   warning, not a failure: the service starts with the affected stages degraded.
+
+**Self-hosted models (decided 2026-12-05).** There is one model backend, `openai`. A
+model we run ourselves is served by vLLM with its OpenAI-compatible server and is
+configured as one more endpoint; there is no in-process backend, no GGUF loader and no
+`llama-cpp-python` dependency (this replaces the `local` backend of CLAUDE.md). The
+reasons:
+
+- vLLM serves the original Hugging Face weights, so a self-hosted copy of a gateway
+  model is far more likely to pass the compatibility check than a quantised GGUF.
+- It batches requests on the GPU (continuous batching), which bulk embedding and
+  re-embedding need.
+- It serves embedding, chat and cross-encoder models alike (`/v1/embeddings`,
+  `/v1/chat/completions`, a rerank route), so the worker, the qmd expansion model and
+  the cross-encoder fallback use the clients the service already has.
+- ml.cern.ch serves models with KServe, whose Hugging Face runtime runs vLLM
+  (`docs/cern-infrastructure.md`).
+
+Rules:
+
+- An endpoint may declare `routes` beyond the OpenAI ones (only `rerank` so far, 13.8).
+- A self-hosted endpoint is a destination like any other: content goes only to the
+  endpoints in configuration (CLAUDE.md "Licensing"). The worker's server runs on the
+  worker's host, so the worker sends text nowhere new; an endpoint the service calls
+  must be on premises where the deployment requires it, as at CERN.
+- The serving precision and dtype are not part of the fingerprint; the compatibility
+  check decides whether the vectors are interchangeable.
+- For a CPU-only machine (a laptop, CI, a small evaluation), llama.cpp's
+  `llama-server` offers the same OpenAI routes for GGUF models and is used the same way:
+  it is a configuration choice, not code. Its quantised vectors are unlikely to match
+  the gateway's, so it suits an index of its own.
 
 ### 14.4 Keys and defaults
 
@@ -3274,7 +3317,8 @@ search:
   rerank:
     enabled: false
     backend: llm                      # or cross-encoder
-    model: null                       # models.chat for llm, a local model for cross-encoder
+    model: null                       # models.chat for llm; for cross-encoder a model
+                                      # on an endpoint with the rerank route
     prompt: rerank_default
     max_chars: 2000
     concurrency: 4
@@ -3375,6 +3419,13 @@ replaced by these when the configuration is implemented.
 3. **Several instances.** Configuration is per instance. Whether two instances sharing a
    database must have the same `models` and `index` sections, and how that is checked,
    is open until a deployment runs more than one.
+4. **vLLM on a T4.** To check before the worker is built: that the vLLM version deployed
+   still supports Turing GPUs and with which attention backend; that EmbeddingGemma,
+   which is documented as unreliable in float16, runs in float32 on a T4 (the T4 has no
+   bfloat16) and at what throughput; whether KServe's Hugging Face runtime on ml.cern.ch
+   serves embedding and rerank models or a custom runtime with the vLLM image is needed
+   (`docs/cern-infrastructure.md`); and whether the service on OpenShift PaaS can reach
+   a model served there.
 
 ## 15. Observability
 
