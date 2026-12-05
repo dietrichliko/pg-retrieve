@@ -142,6 +142,7 @@ CREATE TABLE documents (
     frontmatter    jsonb NOT NULL DEFAULT '{}',
     metadata       jsonb NOT NULL DEFAULT '{}',
     fields         jsonb NOT NULL DEFAULT '{}',   -- derived filter values (9.4)
+    person_keys    jsonb NOT NULL DEFAULT '{}',   -- person[] field -> name keys (7.3)
     given_aliases  text[] NOT NULL DEFAULT '{}',  -- the payload's aliases, for re-deriving (7.2)
     version        text NOT NULL CHECK (version ~ '^[0-9a-f]{64}$'),
     metadata_hash  text NOT NULL CHECK (metadata_hash ~ '^[0-9a-f]{64}$'),

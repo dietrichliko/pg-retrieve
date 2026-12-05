@@ -1295,8 +1295,26 @@ A profile is a JSON object:
 
   A field that no collection in scope declares, or that two declare with different
   types, is a 422. A collection whose profile does not declare a filtered field
-  contributes no documents. Filtering `person[]` by name is not built yet (a 422);
-  `max_len` on it works.
+  contributes no documents.
+- **Person names (decided 2026-12-05).** A `person[]` filter takes names as a scalar, a
+  list (any), or `any`/`all`, like `keyword[]`. Stored names and filter values are
+  reduced to the same key, `surname|initials`:
+  - Accents are removed (Unicode decomposition without combining marks) and case is
+    folded; dots and hyphens separate initials.
+  - `Surname, Given names` splits at the comma. Otherwise the words are read in order:
+    a word ending in a dot, a single letter, or up to three capitals (`KH`) is an
+    initial, so `Li` and `Wu` stay surnames. Initials first
+    (`K. Hamacher`, `J.-P. Dupont`) or last (`Hamacher K`) leave the other words as the
+    surname; without initials (`Klaus Hamacher`) the last word is the surname and the
+    others are given names.
+  - The surname in the key is its last word, so `S. van der Meer`, `van der Meer, S.`
+    and a filter `Meer` or `van der Meer` all meet. The initials are the first letters
+    of the given names or initials, in order (`J.-P. Dupont` gives `jp`).
+  - A filter matches a stored name when the stored key starts with the filter's key:
+    `Hamacher` matches every Hamacher, `Hamacher K` the ones whose initials start with
+    `k`. A filter value with no surname is a 422.
+  The keys are derived at write and on a profile change, in their own column
+  (`documents.person_keys`, field name to keys), so `fields` keeps the names as given.
 - Undeclared metadata is returned in `outline` but cannot be filtered.
 - `list_collections` reports each collection's declared fields with types and example
   values (section 4.4).
@@ -3383,7 +3401,11 @@ the model endpoint, and back.
 
 - The service accepts W3C trace context (`traceparent`, `tracestate`) on every HTTP and
   MCP-over-HTTP request and continues that trace; without one it starts a new trace. The
-  stdio MCP client (4.2) forwards its context in the same headers.
+  stdio MCP client (4.2) forwards its context in the same headers: it reads the
+  OpenTelemetry environment carrier (`TRACEPARENT`, `TRACESTATE`) of the process that
+  started it and sends it with every request of the session, so all its calls are
+  children of that context. A `TRACEPARENT` that is not a valid W3C value is ignored
+  with a warning on stderr (decided 2026-12-05).
 - Outgoing calls to the model endpoint carry `traceparent`, so a model server that
   traces sees the same trace.
 - Every response carries the trace id in the header `X-Trace-Id`, and the search

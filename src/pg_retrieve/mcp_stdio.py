@@ -9,6 +9,7 @@ goes to stdout.
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -25,6 +26,7 @@ from mcp.server.stdio import stdio_server
 import pg_retrieve
 
 TIMEOUT_S = 60.0  # a search with expansion and rerank stays well inside
+_TRACEPARENT = re.compile(r"^[0-9a-f]{2}-(?!0{32})[0-9a-f]{32}-(?!0{16})[0-9a-f]{16}-[0-9a-f]{2}$")
 
 
 class StdioError(Exception):
@@ -42,14 +44,34 @@ def settings(url: str | None, environ: dict[str, str] | os._Environ[str]) -> tup
     return base.rstrip("/"), token
 
 
+def trace_headers(environ: dict[str, str] | os._Environ[str]) -> dict[str, str]:
+    """W3C trace context from the environment carrier (15.2); empty without a valid one."""
+    parent = environ.get("TRACEPARENT", "").strip().lower()
+    if not parent:
+        return {}
+    if not _TRACEPARENT.match(parent) or parent.startswith("ff"):
+        print("pg-retrieve mcp: TRACEPARENT is not a valid traceparent; ignored", file=sys.stderr)
+        return {}
+    out = {"traceparent": parent}
+    state = environ.get("TRACESTATE", "").strip()
+    if state:
+        out["tracestate"] = state
+    return out
+
+
 @asynccontextmanager
 async def remote(
-    url: str, token: str, http: httpx2.AsyncClient | None = None
+    url: str,
+    token: str,
+    http: httpx2.AsyncClient | None = None,
+    trace: dict[str, str] | None = None,
 ) -> AsyncIterator[Client]:
-    """A client session with the service's MCP endpoint, authenticated by the token."""
+    """A client session with the service's MCP endpoint, authenticated by the token, and
+    with the trace context to continue, if any."""
     own = http is None
     client = http or httpx2.AsyncClient(timeout=TIMEOUT_S)
     client.headers["authorization"] = f"Bearer {token}"
+    client.headers.update(trace or {})
     try:
         async with Client(streamable_http_client(url, http_client=client)) as session:
             yield session
@@ -102,8 +124,8 @@ def proxy(service: Client) -> Server[Any]:
     )
 
 
-async def serve(url: str, token: str) -> None:
-    async with remote(url, token) as service, stdio_server() as (read, write):
+async def serve(url: str, token: str, trace: dict[str, str] | None = None) -> None:
+    async with remote(url, token, trace=trace) as service, stdio_server() as (read, write):
         server = proxy(service)
         await server.run(read, write, server.create_initialization_options())
 
@@ -115,7 +137,7 @@ def main(url: str | None, path: str) -> int:
         print(f"pg-retrieve mcp: {exc}", file=sys.stderr)
         return 2
     try:
-        anyio.run(serve, base + path, token)
+        anyio.run(serve, base + path, token, trace_headers(os.environ))
     except KeyboardInterrupt:
         return 0
     except Exception as exc:  # reported on stderr; stdout belongs to the protocol

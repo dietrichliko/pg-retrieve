@@ -144,3 +144,46 @@ def test_stdio_proxy_forwards_to_the_service(client: TestClient, root: str) -> N
     assert got["bad"][2].startswith("ambiguous: ")
     assert f"pg-retrieve://{COLL}/b-life" in got["uris"]
     assert got["res"].startswith("# 2 Results")
+
+
+TRACE = "4bf92f3577b34da6a3ce929d0e0e4736"
+PARENT = f"00-{TRACE}-00f067aa0ba902b7-01"
+
+
+def test_trace_headers(capsys: pytest.CaptureFixture[str]) -> None:
+    assert mcp_stdio.trace_headers({}) == {}
+    assert mcp_stdio.trace_headers({"TRACEPARENT": PARENT.upper(), "TRACESTATE": "a=1"}) == {
+        "traceparent": PARENT,
+        "tracestate": "a=1",
+    }
+    for bad in ("x", f"00-{'0' * 32}-00f067aa0ba902b7-01", f"ff-{TRACE}-00f067aa0ba902b7-01"):
+        assert mcp_stdio.trace_headers({"TRACEPARENT": bad, "TRACESTATE": "a=1"}) == {}
+        assert "not a valid traceparent" in capsys.readouterr().err
+
+
+@pytest.mark.db
+@pytest.mark.usefixtures("corpus")
+def test_stdio_proxy_continues_the_trace(client: TestClient, root: str) -> None:
+    seen: list[str] = []
+
+    async def record(response: httpx2.Response) -> None:
+        seen.append(response.headers.get("x-trace-id", ""))
+
+    async def run() -> None:
+        transport = httpx2.ASGITransport(app=client.app)
+        trace = mcp_stdio.trace_headers({"TRACEPARENT": PARENT})
+        async with (
+            httpx2.AsyncClient(
+                transport=transport,
+                base_url="http://testserver",
+                event_hooks={"response": [record]},
+            ) as http,
+            mcp_stdio.remote("http://testserver/mcp", root, http, trace) as service,
+            Client(mcp_stdio.proxy(service)) as local,
+        ):
+            await local.call_tool("outline", {"doc_id": "b-life"})
+
+    assert client.portal is not None
+    client.portal.call(run)
+    assert seen
+    assert set(seen) == {TRACE}

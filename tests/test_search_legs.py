@@ -218,7 +218,19 @@ def test_filters(client: TestClient, corpus: str) -> None:
     assert f(authors={"max_len": 2}) == ["b-life", "charm"]  # no authors counts as 0
     assert f(title="coupl") == ["alphas"]
     assert f(alias="doi:10.1000/abc") == ["b-life"]  # normalised as at write time
-    for bad in ({"nope": 1}, {"authors": "One"}, {"year": "x"}, {"kind": {"from": 1}}):
+    assert f(authors="One") == ["alphas"]  # stored as "A. One", "B. Two", "C. Three"
+    assert f(authors="One A") == ["alphas"]
+    assert f(authors="One B") == []
+    assert f(authors="Two, B.") == ["alphas"]
+    assert f(authors=["Four", "three"]) == ["alphas"]
+    assert f(authors={"all": ["One", "Two"]}) == ["alphas"]
+    assert f(authors={"all": ["One", "Four"]}) == []
+    assert f(authors={"any": ["One"], "max_len": 2}) == []
+    bad_filters: list[dict[str, Any]] = [
+        {"nope": 1}, {"authors": "K."}, {"authors": 5}, {"authors": []},
+        {"year": "x"}, {"kind": {"from": 1}},
+    ]  # fmt: skip
+    for bad in bad_filters:
         with pytest.raises(ScopeError) as info:
             lex(client, corpus, "lifetime", filters=bad)
         assert info.value.status == 422, bad
