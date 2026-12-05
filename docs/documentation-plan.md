@@ -149,31 +149,56 @@ release, so these decisions are made and recorded by the project itself. The pro
 does not wait for the organisation to start the documentation work, because moving
 later only changes URLs.
 
-Open: check whether an institute-level GitHub organisation already exists
-(`HephyAnalysisSW` is used for analysis software) and reuse it if appropriate, instead
-of creating a second one.
+Decided (2026-12-05): the organisation is **`mbi-ai-dev`**, a new one rather than
+`HephyAnalysisSW`. The project owns the domain `mbi-ai.dev`; GitHub names cannot contain
+dots, so the organisation spells it with a hyphen and verifies the domain instead. Having
+MBI in the name is wanted. The director's approval is not needed for it. Names checked on
+2026-12-05: `mbi` and `mbi-ai` are taken by personal accounts; `mbi-ai-dev` and
+`pg-retrieve` were free.
+
+Consequences:
+
+- Container image: `ghcr.io/mbi-ai-dev/pg-retrieve`. `release.yml` derives the owner
+  from the repository, so only the `org.opencontainers.image.source` label in
+  `Containerfile` names the account. No image has been pushed yet; moving before the
+  first release means the path never changes for users.
+- Docs site: GitHub Pages for `pg-retrieve-docs` with a custom domain under
+  `mbi-ai.dev` (for example `docs.mbi-ai.dev`).
+- Optional: an empty `pg-retrieve` organisation holding the project name.
+
+Moves (GitHub "Transfer ownership", which redirects old URLs). Done 2026-12-05; the domain
+`mbi-ai.dev` is verified on the organisation:
+
+| Repository | Visibility | Changes after the transfer |
+| --- | --- | --- |
+| `pg-retrieve` | public | `Containerfile` source label, local remote |
+| `pg-retrieve-delphi` | private | local remote (no account names in the repo) |
+| `pg-retrieve-mbi` | private | local remote (no account names in the repo) |
+
+`pg-retrieve-agent`, `-web`, `-chat`, `-wiki` and `-docs` are created in the
+organisation directly. Other DELPHI repositories (`delphi-nanoaod`, ...) are not part
+of this move.
 
 Setup checklist:
 
-1. Obtain a short written OK from the director that MBI agrees to a public release
-   under an open-source licence and to use of the institute name and logo. Ownership
-   of employee-written software is not settled by the absence of a policy.
-2. Create the organisation with at least two owners (one an institutional role), 2FA
+1. (Dropped 2026-12-05: no written OK from the director is needed.)
+2. Verify `mbi-ai.dev` on the organisation (DNS TXT record).
+3. Create the organisation with at least two owners (one an institutional role), 2FA
    required, institutional email.
-3. Create the `.github` repo with contributing guide, issue templates, profile README
+4. Create the `.github` repo with contributing guide, issue templates, profile README
    and a short `GOVERNANCE.md` (who maintains, how contributions are accepted, who may
    become an owner).
-4. Licence: MIT or Apache 2.0 for the product repos. Add `LICENSE` and a
+5. Licence: MIT or Apache 2.0 for the product repos. Add `LICENSE` and a
    `CITATION.cff` to each. Check whether any funder (for example FWF) expects
    open-source release or acknowledgement text.
-5. Visibility: public for `pg-retrieve`, `-agent`, `-web`, `-docs`. Keep
+6. Visibility: public for `pg-retrieve`, `-agent`, `-web`, `-docs`. Keep
    `pg-retrieve-mbi` private (or on institute infrastructure). Check the licence of
    the corpus before publishing anything in `pg-retrieve-delphi`. Never commit
    credentials, hostnames or internal documents to a public repo.
-6. Transfer existing repos with GitHub's "Transfer ownership" (keeps issues and
+7. Transfer existing repos with GitHub's "Transfer ownership" (keeps issues and
    history and redirects the old URL). Do not recreate a repo under an old name
    afterwards. Update remotes, `pyproject.toml`, docs and CI URLs.
-7. Publish the docs from `pg-retrieve-docs` with GitHub Pages.
+8. Publish the docs from `pg-retrieve-docs` with GitHub Pages.
 
 ## 8b. Definition of done for the first milestone
 
@@ -191,7 +216,8 @@ Setup checklist:
 4. Write the quickstart tutorial, then the explanation pages for search and scoring,
    then the how-tos.
 5. Add the other product repos' references and the deployment manuals.
-6. Create the organisation and transfer the repos once the written OK exists.
+6. Create the organisation `mbi-ai-dev` and transfer the repos, preferably before the
+   first release of `pg-retrieve`.
 
 ## Checked against the repository (2026-12-05)
 
@@ -202,7 +228,7 @@ Facts found when the brief was recorded; nothing was changed because of them.
    source package (websites to Markdown) and `pg-retrieve-chat` for the chat UI on
    top of `pg-retrieve-agent`. One of the two must change before either name is used
    in URLs, config or the docs site. Open.
-2. **Remotes.** `dietrichliko/pg-retrieve` is public; `pg-retrieve-delphi` and
+2. **Remotes.** `pg-retrieve` is public (moved to `mbi-ai-dev` on 2026-12-05); `pg-retrieve-delphi` and
    `pg-retrieve-mbi` exist and are private. `pg-retrieve-agent`, `pg-retrieve-web`,
    `pg-retrieve-chat` and `pg-retrieve-docs` do not exist yet.
 3. **`/ui/*` lives in the core.** The core serves its own `/ui/me` page and
@@ -216,6 +242,6 @@ Facts found when the brief was recorded; nothing was changed because of them.
    sections. Section 7's docstring work is therefore new work, and `ruff`'s
    pydocstyle rules (`D`, `convention = "google"`) could enforce it.
 6. **Organisation.** `HephyAnalysisSW` exists on GitHub (50 public repositories).
-   Whether to reuse it stays open, as the brief says.
+   Not reused: `mbi-ai-dev` was chosen on 2026-12-05 (section 8).
 7. **MCP facts** in section 3 agree with CLAUDE.md's stack (official SDK, `MCPServer`,
    not FastMCP 2).
