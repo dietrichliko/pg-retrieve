@@ -539,6 +539,19 @@ an httpx mock for Authentik. No network.
 - Tests: a fake directory for the unit tests, and `scripts/test-ldap.sh` starting an
   OpenLDAP with a throwaway CA for live tests (LDAPS, StartTLS, bind, an untrusted
   certificate, paging), run in CI as well.
+- The page is three files, `/ui/me`, `/ui/me.js` (an ES module) and `/ui/me.css`, served
+  from the package with `Cache-Control: no-cache`, `X-Content-Type-Options: nosniff` and
+  `Referrer-Policy: no-referrer`. The page's policy is `default-src 'none'`, scripts,
+  styles and images from `'self'`, `connect-src` `'self'` plus the origins of the
+  offered issuers' token endpoints, `base-uri`, `form-action` and `frame-ancestors`
+  `'none'`. It calls the API by relative URLs, so it works behind a path prefix.
+- `/ui/config` leaves out issuers whose discovery document cannot be read, trying them
+  again at most once a minute, as token checks do.
+- The page checks `state`, and the ID token's `nonce` when one is returned (its
+  signature is not checked there: the service validates the access token). It shows
+  only tokens that are not revoked, and hides token management when the bearer is a
+  restricted token. Sign-out sends `client_id`, `post_logout_redirect_uri` and, when
+  available, `id_token_hint` to the `end_session_endpoint`.
 - The service builds its lookup sources at start: a missing bonsai or a missing secret
   stops it there, not at the first request.
 

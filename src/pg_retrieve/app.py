@@ -33,6 +33,7 @@ from pg_retrieve.api import documents, errors, indexes
 from pg_retrieve.api import reading as reading_api
 from pg_retrieve.api import registry as registry_api
 from pg_retrieve.api import search as search_api
+from pg_retrieve.api import ui as ui_api
 from pg_retrieve.api.deps import CallerDep, Service, ServiceDep
 from pg_retrieve.api.routes import router
 from pg_retrieve.auth import lookups
@@ -168,6 +169,7 @@ def create_app(
     app.include_router(registry_api.router)
     app.include_router(search_api.router)
     app.include_router(reading_api.router)
+    app.include_router(ui_api.router)
     app.router.routes.append(Route(config.mcp.path, endpoint=mcp_endpoint))
     app.include_router(router)
 
