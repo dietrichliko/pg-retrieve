@@ -38,7 +38,9 @@ from starlette.types import Receive, Scope, Send
 import pg_retrieve
 from pg_retrieve import reading
 from pg_retrieve.api.deps import Service, authenticate, bearer
+from pg_retrieve.api.errors import BEARER_INVALID
 from pg_retrieve.auth.model import Caller
+from pg_retrieve.auth.oidc import IssuerUnavailableError
 from pg_retrieve.config import McpConfig
 from pg_retrieve.search import pipeline
 from pg_retrieve.search.scope import ScopeError
@@ -425,12 +427,19 @@ class Endpoint:
         if self.config.allowed_origins and origin and origin not in self.config.allowed_origins:
             return await _plain(send, 403, "invalid Origin header")
         svc: Service = scope["app"].state.service
-        async with svc.pool.connection() as conn:
-            who = await authenticate(svc, conn, bearer(headers))
+        token = bearer(headers)
+        try:
+            async with svc.pool.connection() as conn:
+                who = await authenticate(svc, conn, token)
+        except IssuerUnavailableError as exc:
+            body = {"error": "issuer_unavailable", "message": str(exc),
+                    "detail": {"issuer": exc.issuer}}  # fmt: skip
+            return await _json(send, 503, body, [(b"retry-after", b"60")])
         if who is None:
             body = {"error": "unauthenticated", "message": "a valid bearer token is required",
                     "detail": {}}  # fmt: skip
-            return await _json(send, 401, body, [(b"www-authenticate", b"Bearer")])
+            challenge = (BEARER_INVALID if token else "Bearer").encode()
+            return await _json(send, 401, body, [(b"www-authenticate", challenge)])
         scope.setdefault("state", {})
         scope["state"]["pg_retrieve.service"] = svc
         scope["state"]["pg_retrieve.caller"] = who

@@ -13,8 +13,9 @@ auth:
     sso:
       discovery: ${OIDC_DISCOVERY_URL}
       # CERN: https://auth.cern.ch/auth/realms/cern/.well-known/openid-configuration
-      audience: pg-retrieve
+      audiences: [pg-retrieve]
       username_claim: preferred_username  # CERN: cern_upn
+      # ui_client_id: pg-retrieve-ui      # a public client for the /ui/me page
       groups:
         - source: claim
           path: groups
@@ -22,6 +23,8 @@ auth:
         # CERN e-groups through the directory:
         # - source: ldap
         #   url: ldaps://xldap.cern.ch
+        #   user_base_dn: OU=Users,OU=Organic Units,DC=cern,DC=ch
+        #   user_filter: "(cn={username})"
         #   base_dn: OU=e-groups,OU=Workgroups,DC=cern,DC=ch
         #   prefix: "egroup:"
         #   nested: true

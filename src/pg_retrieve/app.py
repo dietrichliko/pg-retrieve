@@ -14,6 +14,7 @@ from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
+import httpx
 import psycopg
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse
@@ -34,6 +35,7 @@ from pg_retrieve.api import registry as registry_api
 from pg_retrieve.api import search as search_api
 from pg_retrieve.api.deps import CallerDep, Service, ServiceDep
 from pg_retrieve.api.routes import router
+from pg_retrieve.auth.oidc import Verifier
 from pg_retrieve.auth.store import StaticSource
 from pg_retrieve.chat import Chat
 from pg_retrieve.config import Config
@@ -53,7 +55,7 @@ READY_TIMEOUT_S = 2.0
 TRACE_HEADER = b"x-trace-id"
 
 
-IMPLEMENTED_PROVIDERS = {"token"}
+IMPLEMENTED_PROVIDERS = {"token", "oidc"}
 
 
 def create_app(
@@ -63,10 +65,12 @@ def create_app(
     telemetry: Telemetry | None = None,
     embedders: dict[str, Embedder] | None = None,
     chats: dict[str, Chat] | None = None,
+    oidc_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Build the application. `conninfo` empty means the libpq variables (14.2).
 
-    `embedders` and `chats` replace the models built from the configuration (tests).
+    `embedders` and `chats` replace the models built from the configuration, and
+    `oidc_transport` carries the OIDC discovery and JWKS requests (tests).
     """
     tel = telemetry or setup_telemetry(config)
     missing = [p for p in config.auth.providers if p not in IMPLEMENTED_PROVIDERS]
@@ -80,6 +84,7 @@ def create_app(
         ep.tracer = tel.tracer
         ep.capture = tel.capture_content
     mcp_endpoint = mcp_server.Endpoint(mcp_server.build(config.mcp), config.mcp)
+    oidc = "oidc" in config.auth.providers and config.auth.issuers
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
@@ -109,7 +114,9 @@ def create_app(
             chat_models,
             Expander(caches.expansions),
             Reranker(caches.rerank_scores),
+            Verifier(config.auth, oidc_transport) if oidc else None,
         )
+        verifier = app.state.service.verifier
         stop = asyncio.Event()
         workers = [
             asyncio.create_task(queue.run(pool, config, models, stop))
@@ -118,6 +125,7 @@ def create_app(
         if config.lexical.bm25.check_interval_s:
             workers.append(asyncio.create_task(stats.run(pool, config, stop)))
         checks = asyncio.create_task(_check_models(models))
+        issuers = asyncio.create_task(verifier.load_all()) if verifier else None
         log.info("started", extra={"version": pg_retrieve.__version__})
         try:
             async with mcp_endpoint.manager.run():
@@ -125,7 +133,12 @@ def create_app(
         finally:
             stop.set()
             checks.cancel()
-            await asyncio.gather(checks, *workers, return_exceptions=True)
+            extra = [issuers] if issuers else []
+            for t in extra:
+                t.cancel()
+            await asyncio.gather(checks, *extra, *workers, return_exceptions=True)
+            if verifier:
+                await verifier.close()
             await embedding.close_endpoints(endpoints)
             await pool.close()
             if telemetry is None:
@@ -157,6 +170,8 @@ def create_app(
         checks = await _ready_checks(svc)
         ok = all(v == "ok" for v in checks.values())
         body = {"status": "ok" if ok else "unavailable", **checks, **_models_state(svc)}
+        if svc.verifier is not None:  # like models, issuers never make it unready (1.12)
+            body["issuers"] = svc.verifier.status()
         return JSONResponse(body, 200 if ok else 503)  # models never make it unready (14.7)
 
     @app.get("/info")

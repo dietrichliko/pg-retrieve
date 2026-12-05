@@ -27,13 +27,17 @@ class ApiError(Exception):
         self.headers = headers
 
 
-def unauthenticated() -> ApiError:
+def unauthenticated(invalid: bool = False) -> ApiError:
+    """401; `invalid` when a bearer token was sent but rejected (RFC 6750)."""
     return ApiError(
         401,
         "unauthenticated",
         "a valid bearer token is required",
-        headers={"WWW-Authenticate": "Bearer"},
+        headers={"WWW-Authenticate": BEARER_INVALID if invalid else "Bearer"},
     )
+
+
+BEARER_INVALID = 'Bearer error="invalid_token"'
 
 
 def not_found(what: str) -> ApiError:

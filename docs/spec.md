@@ -506,6 +506,24 @@ exchange itself.
 served through an httpx mock transport; ldap3's mock strategy for the `ldap` source;
 an httpx mock for Authentik. No network.
 
+**Settled when implementing (2026-12-05).**
+
+- Until its discovery document has been read, an issuer is matched by its discovery URL
+  without `/.well-known/openid-configuration`, so a token of an issuer that was down at
+  start gets 503, not 401.
+- A token without `kid` is accepted only when the issuer publishes exactly one signing
+  key. JWKS entries with `use` other than `sig` are skipped.
+- A claim source's rows in `principal_groups` have `source` `claim:<path>`; static
+  groups appear with source `static` and no `confirmed_at`. `/me` lists every group as
+  `{name, source, confirmed_at}`.
+- For an OIDC token, `/me` reports `token` with `id` null and `label` `oidc:<issuer>`.
+- A rejected bearer of either kind gets `WWW-Authenticate: Bearer error="invalid_token"`;
+  a request without one gets plain `Bearer`. MCP answers the same, and 503 likewise.
+- The sign-in runs on its own connection and commits at once, so a request that fails
+  later does not undo it. A remembered token whose principal was deleted signs in again.
+- `/ready` reports `issuers` as `{name: ok | unavailable}`; like models, they never make
+  the service unready.
+
 **To verify at CERN** (`docs/cern-infrastructure.md`): the `sub` and user-name claims of
 CERN SSO tokens; the `aud` of an access token for an application registered in the
 application portal, and whether a token passed on by pg-retrieve-agent needs token

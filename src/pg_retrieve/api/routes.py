@@ -46,7 +46,14 @@ async def me(who: CallerDep, conn: ConnDep) -> dict[str, Any]:
         "subject": row[0],
         "display_name": row[1],
         "email": row[2],
-        "groups": [{"name": g, "source": "static"} for g in sorted(who.groups)],
+        "groups": [
+            {
+                "name": m.name,
+                "source": m.source,
+                "confirmed_at": m.confirmed_at.isoformat() if m.confirmed_at else None,
+            }
+            for m in who.memberships
+        ],
         "service_admin": who.service_admin,
         "token": {
             "id": who.token_id,

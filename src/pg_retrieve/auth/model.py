@@ -11,6 +11,7 @@ import re
 import secrets
 from collections.abc import Iterable
 from dataclasses import dataclass
+from datetime import datetime
 from enum import IntEnum
 
 TOKEN_PREFIX = "pgr_"
@@ -25,6 +26,16 @@ RESERVED_SEGMENTS = frozenset(
 def valid_collection_name(name: str) -> bool:
     """Segments joined by `/`, none of them a word the API puts after a collection."""
     return bool(COLLECTION_NAME.match(name)) and not RESERVED_SEGMENTS.intersection(name.split("/"))
+
+
+@dataclass(frozen=True)
+class Membership:
+    """A group of a principal, the source it came from, and when it was last confirmed
+    (None: always known, as for the static source) (1.4)."""
+
+    name: str
+    source: str
+    confirmed_at: datetime | None = None
 
 
 class Role(IntEnum):
@@ -93,16 +104,20 @@ class Grant:
 
 @dataclass(frozen=True)
 class Caller:
-    """The principal behind a request, as its token allows it to act."""
+    """The principal behind a request, as its token allows it to act.
+
+    `token_id` is None for an OIDC token, which is not stored (1.12).
+    """
 
     principal_id: int
     subject: str
     groups: frozenset[str]
-    token_id: int
+    token_id: int | None
     token_label: str
     role_ceiling: Role | None
     collection_pattern: str | None
     listed_admin: bool  # the subject or a group is in auth.admins
+    memberships: tuple[Membership, ...] = ()
 
     @property
     def restricted(self) -> bool:

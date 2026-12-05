@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,13 +16,15 @@ from psycopg.types.json import Jsonb
 from pg_retrieve.auth.model import (
     Caller,
     Grant,
+    Membership,
     Role,
     listed_admin,
     looks_like_token,
     new_token,
     token_hash,
 )
-from pg_retrieve.config import AuthConfig, StaticGroups
+from pg_retrieve.auth.oidc import claim, claim_groups
+from pg_retrieve.config import AuthConfig, ClaimGroups, IssuerConfig, StaticGroups
 
 LAST_USED_RESOLUTION = timedelta(minutes=1)
 
@@ -77,7 +80,7 @@ async def authenticate(
         return None
     cur = await conn.execute(
         "SELECT t.id, t.label, t.role_ceiling, t.collection_pattern, t.last_used_at,"
-        "       p.id, p.subject"
+        "       p.id, p.subject, p.issuer, p.signed_in_at"
         "  FROM tokens t JOIN principals p ON p.id = t.principal_id"
         " WHERE t.hash = %s AND t.revoked_at IS NULL AND NOT p.disabled"
         "   AND (t.expires_at IS NULL OR t.expires_at > now())",
@@ -86,21 +89,158 @@ async def authenticate(
     row = await cur.fetchone()
     if row is None:
         return None
-    token_id, label, ceiling, pattern, last_used, principal_id, subject = row
+    token_id, label, ceiling, pattern, last_used, principal_id, subject, issuer, signed_in = row
     now = datetime.now(UTC)
     if last_used is None or now - last_used > LAST_USED_RESOLUTION:
         await conn.execute("UPDATE tokens SET last_used_at = now() WHERE id = %s", (token_id,))
-    groups = await static.groups(conn, principal_id, subject) if static else set()
+    found = await memberships(conn, auth, static, principal_id, subject)
+    cfg = auth.issuers.get(issuer) if issuer else None
+    fresh = signed_in is not None and now - signed_in <= timedelta(seconds=auth.claim_max_age)
+    if cfg is not None and fresh:  # claim groups of the last sign-in (1.4)
+        found += await stored_claim_groups(conn, principal_id, cfg)
+    return _caller(auth, principal_id, subject, found, token_id, label, ceiling, pattern)
+
+
+def _caller(
+    auth: AuthConfig,
+    principal_id: int,
+    subject: str,
+    found: list[Membership],
+    token_id: int | None,
+    label: str,
+    ceiling: str | None = None,
+    pattern: str | None = None,
+) -> Caller:
+    groups = frozenset(m.name for m in found)
     return Caller(
         principal_id=principal_id,
         subject=subject,
-        groups=frozenset(groups),
+        groups=groups,
         token_id=token_id,
         token_label=label,
         role_ceiling=Role.parse(ceiling) if ceiling else None,
         collection_pattern=pattern,
         listed_admin=listed_admin(subject, groups, auth.admins),
+        memberships=tuple(sorted(found, key=lambda m: (m.name, m.source))),
     )
+
+
+async def memberships(
+    conn: AsyncConnection[Any],
+    auth: AuthConfig,
+    static: StaticSource | None,
+    principal_id: int,
+    subject: str,
+) -> list[Membership]:
+    """The groups every principal gets: those of `auth.groups` (1.12)."""
+    if static is None:
+        return []
+    return [Membership(g, "static") for g in await static.groups(conn, principal_id, subject)]
+
+
+def claim_source(src: ClaimGroups) -> str:
+    """The `principal_groups.source` of a claim source."""
+    return f"claim:{src.path}"
+
+
+async def stored_claim_groups(
+    conn: AsyncConnection[Any], principal_id: int, cfg: IssuerConfig
+) -> list[Membership]:
+    """The claim groups recorded at the last sign-in, for the issuer's current sources."""
+    sources = {claim_source(s): s for s in cfg.groups if isinstance(s, ClaimGroups)}
+    if not sources:
+        return []
+    cur = await conn.execute(
+        "SELECT group_name, source, confirmed_at FROM principal_groups"
+        " WHERE principal_id = %s AND source = ANY(%s)",
+        (principal_id, list(sources)),
+    )
+    return [Membership(str(n), str(s), c) for n, s, c in await cur.fetchall()]
+
+
+# OIDC principals (1.12) ----------------------------------------------------------------
+
+
+async def principal_exists(conn: AsyncConnection[Any], subject: str) -> bool:
+    cur = await conn.execute("SELECT 1 FROM principals WHERE subject = %s", (subject,))
+    return await cur.fetchone() is not None
+
+
+def oidc_subject(issuer: str, claims: Mapping[str, Any]) -> str:
+    return f"{issuer}:{claims['sub']}"
+
+
+def _text_claim(claims: Mapping[str, Any], path: str) -> str | None:
+    value = claim(claims, path)
+    return value if isinstance(value, str) and value else None
+
+
+async def sign_in(
+    conn: AsyncConnection[Any], issuer: str, cfg: IssuerConfig, claims: Mapping[str, Any]
+) -> None:
+    """Record a sign-in: the principal, its user name, name and email, and claim groups.
+
+    A claim absent from the token keeps the stored value. Run in its own transaction.
+    """
+    cur = await conn.execute(
+        "INSERT INTO principals (subject, issuer, username, display_name, email, signed_in_at)"
+        " VALUES (%s, %s, %s, %s, %s, now())"
+        " ON CONFLICT (subject) DO UPDATE SET issuer = EXCLUDED.issuer,"
+        "   username = COALESCE(EXCLUDED.username, principals.username),"
+        "   display_name = COALESCE(EXCLUDED.display_name, principals.display_name),"
+        "   email = COALESCE(EXCLUDED.email, principals.email),"
+        "   signed_in_at = now()"
+        " RETURNING id",
+        (
+            oidc_subject(issuer, claims),
+            issuer,
+            _text_claim(claims, cfg.username_claim),
+            _text_claim(claims, cfg.name_claim),
+            _text_claim(claims, cfg.email_claim),
+        ),
+    )
+    row = await cur.fetchone()
+    assert row is not None
+    principal_id = int(row[0])
+    for src in cfg.groups:
+        if not isinstance(src, ClaimGroups):
+            continue
+        source = claim_source(src)
+        await conn.execute(
+            "DELETE FROM principal_groups WHERE principal_id = %s AND source = %s",
+            (principal_id, source),
+        )
+        names = sorted(claim_groups(claims, src.path, src.prefix))
+        if names:
+            async with conn.cursor() as c:
+                await c.executemany(
+                    "INSERT INTO principal_groups (principal_id, group_name, source)"
+                    " VALUES (%s, %s, %s)",
+                    [(principal_id, n, source) for n in names],
+                )
+
+
+async def oidc_caller(
+    conn: AsyncConnection[Any],
+    auth: AuthConfig,
+    static: StaticSource | None,
+    issuer: str,
+    claims: Mapping[str, Any],
+) -> Caller | None:
+    """The caller behind a verified OIDC token; None when the principal is disabled or
+    has never been recorded."""
+    subject = oidc_subject(issuer, claims)
+    cur = await conn.execute("SELECT id, disabled FROM principals WHERE subject = %s", (subject,))
+    row = await cur.fetchone()
+    if row is None or row[1]:
+        return None
+    principal_id = int(row[0])
+    found = await memberships(conn, auth, static, principal_id, subject)
+    for src in auth.issuers[issuer].groups:
+        if isinstance(src, ClaimGroups):  # from the token itself
+            source = claim_source(src)
+            found += [Membership(g, source) for g in claim_groups(claims, src.path, src.prefix)]
+    return _caller(auth, principal_id, subject, found, None, f"oidc:{issuer}")
 
 
 # collections and rights (1.5) ----------------------------------------------------------
