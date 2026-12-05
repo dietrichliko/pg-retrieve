@@ -28,6 +28,8 @@ EMPTY = sql.SQL("''::tsquery")
 class LexQuery:
     score: sql.Composable  # the ORed terms, ranked
     candidates: sql.Composable  # score AND phrases AND NOT exclusions
+    constraints: sql.Composable | None  # phrases AND NOT exclusions, if any
+    lexemes: sql.Composable  # text[] of the lexemes `score` matches, for BM25 (6.4)
 
 
 @dataclass(frozen=True)
@@ -102,13 +104,29 @@ def _phrase(norm: Normaliser, text: str) -> sql.Composable:
     return sql.SQL("phraseto_tsquery({}, {})").format(sql.Literal(config), sql.Literal(words))
 
 
+def _lexemes(norm: Normaliser, text: str) -> sql.Composable:
+    """The distinct lexemes `_any_token` matches, as the stored text has them (6.4)."""
+    prose, symbols = norm.split(text)
+    return sql.SQL("tsvector_to_array(to_tsvector({}, {}) || to_tsvector({}, {}))").format(
+        sql.Literal(PROSE_CONFIG),
+        sql.Literal(prose),
+        sql.Literal(SYMBOL_CONFIG),
+        sql.Literal(" ".join(symbols)),
+    )
+
+
 def build(norm: Normaliser, text: str) -> LexQuery:
     p = parse(text)
-    scored = p.terms or p.phrases  # a query of phrases alone is scored by their words
-    score = _any_token(norm, " ".join(scored))
-    parts = [score, *(_phrase(norm, ph) for ph in p.phrases)]
-    parts += [
+    scored = " ".join(p.terms or p.phrases)  # phrases alone are scored by their words
+    score = _any_token(norm, scored)
+    rest = [_phrase(norm, ph) for ph in p.phrases]
+    rest += [
         sql.SQL("!!{}").format(_phrase(norm, e) if is_phrase else _any_token(norm, e))
         for e, is_phrase in p.excluded
     ]
-    return LexQuery(score, _and(*parts))
+    return LexQuery(
+        score,
+        _and(score, *rest),
+        _and(*rest) if rest else None,
+        _lexemes(norm, scored),
+    )

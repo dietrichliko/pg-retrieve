@@ -16,7 +16,7 @@ from pg_retrieve.api.errors import ApiError, not_found
 from pg_retrieve.api.routes import require
 from pg_retrieve.auth import store as auth_store
 from pg_retrieve.auth.model import Role
-from pg_retrieve.indexes import fill
+from pg_retrieve.indexes import fill, stats
 from pg_retrieve.indexes import store as index_store
 from pg_retrieve.indexes.store import IndexingError
 
@@ -102,7 +102,38 @@ async def get_index(
         found = await index_store.get(conn, coll.id, index)
     except IndexingError as exc:
         raise _error(exc) from exc
-    return {**found.out(), **await index_store.counts(conn, found.id)}
+    return {
+        **found.out(),
+        **await index_store.counts(conn, found.id),
+        "lex_stats": _stats_out(await stats.get(conn, found.id)),
+    }
+
+
+def _stats_out(st: stats.Stats | None) -> dict[str, Any] | None:
+    if st is None:
+        return None
+    return {
+        "n_chunks": st.n_chunks,
+        "avg_len": st.avg_len,
+        "refreshed_at": st.refreshed_at.isoformat(),
+    }
+
+
+@router.post("/collections/{name:path}/indexes/{index}:refresh-stats")
+async def refresh_stats(
+    name: str, index: IndexName, who: CallerDep, conn: ConnDep, svc: ServiceDep
+) -> dict[str, Any]:
+    """Refresh the BM25 statistics now (6.5)."""
+    coll, _ = await require(svc, conn, who, name, Role.WRITE, "index.refresh_stats")
+    try:
+        found = await index_store.get(conn, coll.id, index)
+    except IndexingError as exc:
+        raise _error(exc) from exc
+    if found.lexical_backend != "tsvector":
+        raise ApiError(409, "no_statistics", f"index {index} does not use tsvector storage")
+    if not await stats.refresh(conn, found.id, svc.config.lexical.bm25.refresh_timeout_s):
+        raise ApiError(409, "busy", "the statistics of this index are being refreshed")
+    return {"lex_stats": _stats_out(await stats.get(conn, found.id))}
 
 
 @router.delete("/collections/{name:path}/indexes/{index}", status_code=204)

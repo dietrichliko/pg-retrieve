@@ -9,15 +9,18 @@ or a filter value is never read as a placeholder.
 
 from __future__ import annotations
 
+import math
 import re
 from collections import OrderedDict
 from dataclasses import dataclass, field
+from datetime import datetime
 from typing import Any
 
 from psycopg import AsyncConnection, sql
 
 from pg_retrieve.config import Config
 from pg_retrieve.embedding import Embedder
+from pg_retrieve.indexes import stats
 from pg_retrieve.indexes.store import Index
 from pg_retrieve.search.filters import Predicate
 from pg_retrieve.search.lexquery import LexQuery
@@ -46,6 +49,7 @@ class LegResult:
     exact: bool = False  # vector: an exact scan instead of HNSW
     cut_short: bool = False  # vector: fewer hits than asked because the scan stopped
     notes: list[str] = field(default_factory=list)
+    stats_at: datetime | None = None  # lexical bm25: when its statistics were refreshed
 
 
 def _hits(rows: list[Any]) -> list[Hit]:
@@ -69,9 +73,13 @@ async def lexical(
     ranker: str = "ts_rank_cd",
 ) -> LegResult:
     notes: list[str] = []
-    if ranker == "bm25":  # no statistics yet (6.5): ts_rank_cd stands in, and says so
-        notes.append("bm25 statistics are not available; ranked with ts_rank_cd")
     await _local(conn, "statement_timeout", config.search.db_timeout_ms)
+    if ranker == "bm25":
+        st = await stats.get(conn, index.id)
+        if st is not None:
+            return await _bm25(conn, config, index, query, predicate, k, st)
+        # no statistics yet (6.5): ts_rank_cd stands in, and says so
+        notes.append("bm25 statistics are not available yet; ranked with ts_rank_cd")
     cur = await conn.execute(
         sql.SQL(
             "SELECT c.id, c.chunk_id, c.document_id, ts_rank_cd(c.tsv, {score}) AS score"
@@ -87,6 +95,84 @@ async def lexical(
         )
     )
     return LegResult(_hits(list(await cur.fetchall())), ranker="ts_rank_cd", notes=notes)
+
+
+async def _bm25(
+    conn: AsyncConnection[Any],
+    config: Config,
+    index: Index,
+    query: LexQuery,
+    predicate: Predicate,
+    k: int,
+    st: stats.Stats,
+) -> LegResult:
+    """BM25 in SQL over the stored tsvector (6.4)."""
+    cfg = config.lexical.bm25
+    cur = await conn.execute(
+        sql.SQL(
+            "SELECT l.lexeme, least(coalesce(t.df, 1), {n}) FROM unnest({lexemes}) l(lexeme)"
+            " LEFT JOIN lex_term_stats t ON t.index_id = {index} AND t.lexeme = l.lexeme"
+        ).format(n=sql.Literal(st.n_chunks), lexemes=query.lexemes, index=sql.Literal(index.id))
+    )
+    terms = sorted(((str(lx), int(df)) for lx, df in await cur.fetchall()), key=lambda t: t[1])
+    if not terms:
+        return LegResult([], ranker="bm25", stats_at=st.refreshed_at)
+    rare: list[str] = []
+    total = 0
+    for lexeme, df in terms:  # the rarer terms, while their candidates fit the cap
+        if total + df > cfg.max_candidates:
+            break
+        rare.append(lexeme)
+        total += df
+    candidates: sql.Composable = query.candidates
+    preorder: sql.Composable = sql.SQL("")
+    if not rare:  # only very common terms: the full query, pre-ordered and capped
+        preorder = sql.SQL(" ORDER BY ts_rank_cd(c.tsv, {}) DESC, c.chunk_id LIMIT {}").format(
+            query.score, sql.Literal(cfg.max_candidates)
+        )
+    elif len(rare) < len(terms):
+        candidates = _tsquery(rare)
+        if query.constraints is not None:
+            candidates = sql.SQL("({} && {})").format(candidates, query.constraints)
+    idf = sql.SQL(", ").join(
+        sql.SQL("({}, {}::float8)").format(
+            sql.Literal(lx), sql.Literal(math.log1p((st.n_chunks - df + 0.5) / (df + 0.5)))
+        )
+        for lx, df in terms
+    )
+    cur = await conn.execute(
+        sql.SQL(
+            "WITH idf(lexeme, idf) AS (VALUES {idf}),"
+            " cand AS MATERIALIZED (SELECT c.id, c.chunk_id, c.document_id, c.tsv, c.lex_len"
+            " FROM chunks c" + _SERVED + " WHERE c.index_id = {index}"
+            " AND c.tsv @@ {candidates} AND {filter}{preorder})"
+            " SELECT cand.id, cand.chunk_id, cand.document_id,"
+            " sum(idf.idf * x.tf * ({k1} + 1)"
+            " / (x.tf + {k1} * (1 - {b} + {b} * cand.lex_len / {avg}))) AS score"
+            " FROM cand CROSS JOIN LATERAL (SELECT u.lexeme,"
+            " coalesce(array_length(u.positions, 1), 1) AS tf FROM unnest(cand.tsv) u) x"
+            " JOIN idf ON idf.lexeme = x.lexeme"
+            " GROUP BY cand.id, cand.chunk_id, cand.document_id"
+            " ORDER BY score DESC, cand.chunk_id LIMIT {k}"
+        ).format(
+            idf=idf,
+            index=sql.Literal(index.id),
+            candidates=candidates,
+            filter=predicate.sql,
+            preorder=preorder,
+            k1=sql.Literal(cfg.k1),
+            b=sql.Literal(cfg.b),
+            avg=sql.Literal(st.avg_len or 1.0),
+            k=sql.Literal(k),
+        )
+    )
+    return LegResult(_hits(list(await cur.fetchall())), ranker="bm25", stats_at=st.refreshed_at)
+
+
+def _tsquery(lexemes: list[str]) -> sql.Composable:
+    """The OR of stored lexemes, quoted so no parser or dictionary changes them."""
+    quoted = " | ".join("'" + lx.replace("\\", "\\\\").replace("'", "''") + "'" for lx in lexemes)
+    return sql.SQL("{}::tsquery").format(sql.Literal(quoted))
 
 
 # vector (13.5) ------------------------------------------------------------------------------
