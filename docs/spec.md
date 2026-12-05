@@ -3820,7 +3820,9 @@ agent's tool-call span.
   bytecode compiled. Dependencies are installed from `uv.lock` in a layer of their
   own, before the source is copied, so a code change does not reinstall them.
 - The runtime stage copies only `/app/.venv`: no uv, no compiler, no source tree, no
-  tests. It adds the `ca-certificates` package and nothing else.
+  tests. It installs no packages: the base image already has `ca-certificates`, with
+  `update-ca-certificates` for deployment layers (checked 2026-12-05 on Debian 13), so
+  the build needs no `apt-get` and also works with rootless Podman.
 - The image is built for `linux/amd64` only: bonsai publishes Linux wheels for x86_64
   only, and the reference platforms are x86_64.
 

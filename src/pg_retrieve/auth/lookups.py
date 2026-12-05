@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -98,12 +99,17 @@ class LdapSource:
         secure = cfg.url.lower().startswith("ldaps://")
         client = bonsai.LDAPClient(cfg.url, tls=not secure)  # tls: StartTLS on ldap://
         client.set_cert_policy("demand")
-        if cfg.ca_file:
-            client.set_ca_cert(cfg.ca_file)
+        if self.ca_file:
+            client.set_ca_cert(self.ca_file)
         if cfg.bind_dn:
             client.set_credentials("SIMPLE", user=cfg.bind_dn, password=self.password)
         async with client.connect(is_async=True, timeout=self.timeout_s) as conn:
             yield _Bonsai(conn, self.timeout_s)
+
+    @property
+    def ca_file(self) -> str | None:
+        """`ca_file`, else `SSL_CERT_FILE`, else None for libldap's default (16.4)."""
+        return self.cfg.ca_file or os.environ.get("SSL_CERT_FILE") or None
 
     def group_filter(self, user_dn: str) -> str:
         f = self.cfg.group_filter
