@@ -86,6 +86,12 @@ def chats() -> dict[str, Any] | None:
 
 
 @pytest.fixture
+def oidc_transport() -> Any:
+    """The transport for OIDC discovery and JWKS requests of `client` (1.12)."""
+    return None
+
+
+@pytest.fixture
 def spans() -> InMemorySpanExporter:
     """The spans `client` finished (15.3)."""
     return InMemorySpanExporter()
@@ -99,6 +105,7 @@ def client(
     embedders: dict[str, Any] | None,
     chats: dict[str, Any] | None,
     spans: InMemorySpanExporter,
+    oidc_transport: Any,
 ) -> Iterator[TestClient]:
     """The service on a fresh schema; `root` and the group `local:ops` are admins."""
     base: dict[str, Any] = {
@@ -109,7 +116,14 @@ def client(
     }
     config = Config.model_validate(_merge(base, config_overrides))
     tel = setup_telemetry(config, {}, span_processors=[SimpleSpanProcessor(spans)])
-    app = create_app(config, conninfo=test_dsn, telemetry=tel, embedders=embedders, chats=chats)
+    app = create_app(
+        config,
+        conninfo=test_dsn,
+        telemetry=tel,
+        embedders=embedders,
+        chats=chats,
+        oidc_transport=oidc_transport,
+    )
     with TestClient(app) as c:
         yield c
     tel.shutdown()

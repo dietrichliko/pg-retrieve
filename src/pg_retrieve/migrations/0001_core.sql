@@ -8,9 +8,11 @@ CREATE TABLE principals (
     id            bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     subject       text NOT NULL UNIQUE,
     issuer        text,
+    username      text,         -- for group lookups (1.12)
     display_name  text,
     email         text,
     created_at    timestamptz NOT NULL DEFAULT now(),
+    signed_in_at  timestamptz,  -- last OIDC sign-in (1.12)
     disabled      boolean NOT NULL DEFAULT false
 );
 

@@ -99,6 +99,11 @@ class LdapGroups(Section):
     nested: bool = False
     bind_dn: str | None = None
     bind_password_secret: str | None = None
+    user_base_dn: str | None = None  # None: base_dn (1.12)
+    user_filter: str = "(uid={username})"
+    group_filter: str = "(member={user_dn})"
+    group_name_attr: str = "cn"
+    timeout_ms: int = Field(5000, ge=1)
 
 
 class AuthentikGroups(Section):
@@ -138,13 +143,34 @@ def _expand_group_shorthand(value: Any) -> Any:
     return value
 
 
+REFUSED_ALGORITHMS = ("none", "HS256", "HS384", "HS512")
+
+
 class IssuerConfig(Section):
     discovery: str
-    audience: str
+    audiences: list[str] = Field(min_length=1)
+    algorithms: list[str] = Field(["RS256", "ES256"], min_length=1)
+    leeway: int = Field(60, ge=0)
+    timeout_ms: int = Field(5000, ge=1)
     name_claim: str = "name"
     email_claim: str = "email"
     username_claim: str = "preferred_username"
+    ui_client_id: str | None = None
+    ui_scopes: str = "openid profile email"
     groups: list[GroupSource] = []
+
+    @field_validator("audiences", mode="before")
+    @classmethod
+    def _one_audience(cls, v: Any) -> Any:
+        return [v] if isinstance(v, str) else v
+
+    @field_validator("algorithms")
+    @classmethod
+    def _algorithms(cls, v: list[str]) -> list[str]:
+        refused = [a for a in v if a in REFUSED_ALGORITHMS or a.lower() == "none"]
+        if refused:
+            raise ValueError(f"refused algorithms: {', '.join(refused)} (1.12)")
+        return v
 
     @field_validator("groups", mode="before")
     @classmethod
@@ -164,6 +190,7 @@ class AuthConfig(Section):
     group_cache_ttl: int = Field(300, ge=0)
     claim_max_age: int = Field(604800, ge=0)
     lookup_stale_max: int = Field(86400, ge=0)
+    oidc_cache_size: int = Field(10000, ge=0)
 
     @field_validator("groups", mode="before")
     @classmethod

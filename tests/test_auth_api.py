@@ -173,7 +173,7 @@ def test_admin_through_a_group(client: TestClient, run_cli: Cli) -> None:
     run_cli("group", "add", "ops", "carol")
     me = client.get("/me", headers=h(carol)).json()
     assert me["service_admin"] is True
-    assert {"name": "local:ops", "source": "static"} in me["groups"]
+    assert {"name": "local:ops", "source": "static", "confirmed_at": None} in me["groups"]
 
 
 def test_restricted_admin_token_is_not_service_admin(
